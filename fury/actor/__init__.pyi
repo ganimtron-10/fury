@@ -28,6 +28,7 @@ __all__ = [
     "star",
     "text",
     "triangle",
+    "scalar_bar",
     "billboard",
     "billboard_sphere",
     "Billboard",
@@ -68,6 +69,7 @@ __all__ = [
     "contour_from_volume",
     "contour_from_roi",
     "contour_from_label",
+    "taubin_smooth",
     "read_buffer",
     "create_axes_helper",
 ]
@@ -108,6 +110,7 @@ from .planar import (
     marker,
     point,
     ring,
+    scalar_bar,
     square,
     star,
     text,
@@ -143,4 +146,5 @@ from .utils import (
     set_group_visibility,
     set_opacity,
     show_slices,
+    taubin_smooth,
 )

@@ -48,6 +48,8 @@ files = [
     "viz_brownian_motion.py",
     "viz_network.py",
     "viz_read_mesh.py",
+    "viz_read_gltf.py",
+    "viz_save_gltf.py",
     "viz_flight_simulator.py",
     "viz_solar_system.py",
     "viz_helical_solar_system.py",
@@ -69,9 +71,12 @@ files = [
     "viz_tab_ui.py",
     "viz_card.py",
     "viz_image_container_2d.py",
+    "viz_icon.py",
     "viz_textblock.py",
     "viz_spinbox.py",
     "viz_textbox.py",
+    "viz_tree_ui.py",
+    "viz_tree_actor_modifier.py",
 ]
 
 [animation]
