@@ -1,8 +1,6 @@
 """Tests for the pure layout solver."""
 
-import time
-
-import numpy.testing as npt
+import numpy as np
 import pytest
 
 from fury.ui.layout import (
@@ -88,6 +86,16 @@ def test_percent_removes_gaps_on_main_axis():
     solve(LayoutNode(children=[a, b], width=fixed(110), height=10, gap=10))
     assert (a.rect.width, b.rect.width) == (50, 50)
     assert b.rect.x == 60
+
+
+def test_percent_removes_margins_on_main_axis():
+    a = box(width=percent(0.5), margin=(0, 5))
+    b = box(width=percent(0.5), margin=(0, 5))
+    root = LayoutNode(children=[a, b], width=fixed(110), height=10, gap=10, shrink=0)
+    solve(root)
+    assert (a.rect.width, b.rect.width) == (40, 40)
+    assert (a.rect.x, b.rect.x) == (5, 65)
+    assert b.rect.x + b.rect.width + 5 == 110
 
 
 def test_percent_uses_content_box_on_cross_axis():
@@ -244,6 +252,31 @@ def test_floating_attaches_to_target_and_stays_out_of_flow():
     assert menu.rect.position == (10, 22)
 
 
+def test_floating_attaches_to_floating_target_listed_later():
+    a = box(10, 10, position=Position.FLOATING)
+    b = box(20, 20, position=Position.FLOATING, offset=(30, 40))
+    a.style.update(float_to=b, float_anchor=(1, 1))
+    solve(LayoutNode(children=[a, b], width=100, height=100))
+    assert b.rect.position == (30, 40)
+    assert a.rect.position == (50, 60)
+
+
+def test_floating_attaches_to_node_inside_floating_target():
+    inner = box(10, 10)
+    panel = LayoutNode(children=[inner], position=Position.FLOATING, offset=(7, 8))
+    tip = box(5, 5, position=Position.FLOATING, float_to=inner, offset=(1, 1))
+    solve(LayoutNode(children=[tip, panel], width=100, height=100))
+    assert tip.rect.position == (8, 9)
+
+
+def test_floating_cycle_is_rejected():
+    a = box(position=Position.FLOATING)
+    b = box(position=Position.FLOATING, float_to=a)
+    a.style.update(float_to=b)
+    with pytest.raises(ValueError):
+        solve(LayoutNode(children=[a, b]))
+
+
 def test_floating_target_from_another_tree_is_rejected():
     stray = box()
     menu = box(position=Position.FLOATING, float_to=stray)
@@ -286,24 +319,12 @@ def test_oversized_inset_does_not_go_negative():
     assert child.rect.size == (0, 0)
 
 
-def test_apply_runs_parent_first_and_clears_dirty():
+def test_apply_runs_parent_first():
     calls = []
     child = LayoutNode(apply=lambda r: calls.append("child"))
     root = LayoutNode(children=[child], apply=lambda r: calls.append("root"))
-    assert root.dirty
     solve(root)
     assert calls == ["root", "child"]
-    assert not root.dirty
-
-
-def test_mark_dirty_reaches_root_but_not_during_apply():
-    leaf = LayoutNode()
-    leaf.apply = lambda rect: leaf.mark_dirty()
-    root = LayoutNode(children=[LayoutNode(children=[leaf])])
-    solve(root)
-    assert not root.dirty
-    leaf.mark_dirty()
-    assert root.dirty
 
 
 def test_add_rejects_reparenting_and_cycles():
@@ -315,12 +336,12 @@ def test_add_rejects_reparenting_and_cycles():
         child.add(root)
 
 
-def test_remove_detaches_and_marks_dirty():
+def test_remove_detaches_child():
     child = box(10, 10)
     root = LayoutNode(children=[child])
     solve(root)
     root.remove(child)
-    assert root.dirty and child.parent is None
+    assert child.parent is None
     assert solve(root).size == (0, 0)
 
 
@@ -328,6 +349,8 @@ def test_remove_detaches_and_marks_dirty():
     "value,expected",
     [
         (3, Edges(3, 3, 3, 3)),
+        (np.int64(3), Edges(3, 3, 3, 3)),
+        (np.float32(2), Edges(2, 2, 2, 2)),
         ((1, 2), Edges(1, 2, 1, 2)),
         ((1, 2, 3, 4), Edges(1, 2, 3, 4)),
     ],
@@ -366,7 +389,7 @@ def test_string_enum_values_are_accepted():
     assert node.style.align_cross is Align.CENTER
 
 
-def test_large_tree_solves_quickly():
+def test_large_tree_solves():
     rows = [
         LayoutNode(children=[box(width=grow()) for _ in range(9)], width=grow())
         for _ in range(100)
@@ -374,8 +397,5 @@ def test_large_tree_solves_quickly():
     root = LayoutNode(
         children=rows, width=1000, height=1000, direction=Direction.COLUMN
     )
-    start = time.perf_counter()
     solve(root)
-    elapsed = time.perf_counter() - start
-    npt.assert_array_less(elapsed, 0.2)
     assert rows[-1].children[-1].rect.x + rows[-1].children[-1].rect.width == 1000

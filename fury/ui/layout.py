@@ -19,6 +19,7 @@ the height of wrapped text depends on its final width.
 from dataclasses import dataclass, field, fields
 from enum import Enum
 import math
+import numbers
 
 _INF = math.inf
 _EPSILON = 1e-6
@@ -144,7 +145,7 @@ def fixed(size):
     return Sizing(_Kind.FIXED, value=float(size), min=float(size), max=float(size))
 
 
-def fit(min=0, max=_INF):  # noqa: A002
+def fit(*, min=0, max=_INF):  # noqa: A002
     """
     Size an axis to its content.
 
@@ -270,7 +271,7 @@ class Edges:
         """
         if isinstance(value, Edges):
             return value
-        if isinstance(value, (int, float)):
+        if isinstance(value, numbers.Real):
             sides = (value, value, value, value)
         elif len(value) == 2:
             sides = (value[0], value[1], value[0], value[1])
@@ -543,8 +544,8 @@ class LayoutNode:
 
     def __init__(
         self,
-        style=None,
         *,
+        style=None,
         children=(),
         measure=None,
         apply=None,
@@ -560,8 +561,6 @@ class LayoutNode:
         self.apply = apply
         self.resizable = resizable
         self.rect = LayoutRect()
-        self.dirty = True
-        self._solving = False
         self._size = [0.0, 0.0]
         self._lines = []
         for child in children:
@@ -607,7 +606,6 @@ class LayoutNode:
             raise ValueError("Adding this node would create a cycle.")
         child.parent = self
         self.children.append(child)
-        self.mark_dirty()
         return child
 
     def remove(self, child):
@@ -621,13 +619,6 @@ class LayoutNode:
         """
         self.children.remove(child)
         child.parent = None
-        self.mark_dirty()
-
-    def mark_dirty(self):
-        """Flag the tree containing this node as needing a new layout."""
-        root = self.root
-        if not root._solving:
-            root.dirty = True
 
 
 def _is_flexible(node, axis):
@@ -842,10 +833,12 @@ def _resolve_main_axis(line, content, gap, axis):
         0 for horizontal and 1 for vertical.
     """
     gaps = gap * max(len(line) - 1, 0)
+    margins = sum(c.style.margin.total(axis) for c in line)
+    room = max(content - gaps - margins, 0)
     for child in line:
         sizing = _sizing(child, axis)
         if child.resizable and sizing.kind is _Kind.PERCENT:
-            child._size[axis] = sizing.clamp(sizing.value * max(content - gaps, 0))
+            child._size[axis] = sizing.clamp(sizing.value * room)
 
     free = content - gaps - sum(_outer(c, axis) for c in line)
     if free > _EPSILON:
@@ -1174,33 +1167,82 @@ def _place_pass(node, x, y):
             )
 
 
-def _place_floating(node, root):
+def _floating_nodes(node):
     """
-    Place floating nodes once the nodes they attach to have their rectangles.
+    List the floating nodes of a subtree, parents first.
 
     Parameters
     ----------
     node : LayoutNode
-        The subtree to process.
+        The subtree to search.
+
+    Returns
+    -------
+    list of LayoutNode
+        The floating descendants of ``node``.
+    """
+    found = []
+    for child in node.children:
+        if child.style.position is Position.FLOATING:
+            found.append(child)
+        found.extend(_floating_nodes(child))
+    return found
+
+
+def _place_floating(root):
+    """
+    Place floating nodes once the nodes they attach to have their rectangles.
+
+    A floating node can attach to another floating node, or to a node inside
+    one, so each node is placed after the floating node it depends on, whatever
+    their order in the tree.
+
+    Parameters
+    ----------
     root : LayoutNode
         The root of the tree.
+
+    Raises
+    ------
+    ValueError
+        If ``float_to`` is outside the tree, or floating nodes attach to each
+        other in a cycle.
     """
-    for child in node.children:
-        style = child.style
-        if style.position is Position.FLOATING:
-            target = style.float_to if style.float_to is not None else node
-            if target.root is not root:
-                raise ValueError("float_to must be a node in the same tree.")
-            _place_pass(
-                child,
-                target.rect.x
-                + target.rect.width * style.float_anchor[0]
-                + style.offset[0],
-                target.rect.y
-                + target.rect.height * style.float_anchor[1]
-                + style.offset[1],
-            )
-        _place_floating(child, root)
+    pending = set()
+    placed = set()
+
+    def attach(node):
+        style = node.style
+        target = style.float_to if style.float_to is not None else node.parent
+        if target.root is not root:
+            raise ValueError("float_to must be a node in the same tree.")
+        return target
+
+    def place_one(node):
+        if node in placed:
+            return
+        if node in pending:
+            raise ValueError("Floating nodes must not attach to each other in a cycle.")
+        pending.add(node)
+        target = attach(node)
+        blocker = target
+        while blocker is not None and blocker.style.position is not Position.FLOATING:
+            blocker = blocker.parent
+        if blocker is not None:
+            place_one(blocker)
+        style = node.style
+        _place_pass(
+            node,
+            target.rect.x + target.rect.width * style.float_anchor[0] + style.offset[0],
+            target.rect.y
+            + target.rect.height * style.float_anchor[1]
+            + style.offset[1],
+        )
+        pending.discard(node)
+        placed.add(node)
+
+    for node in _floating_nodes(root):
+        place_one(node)
 
 
 def _notify(node):
@@ -1236,7 +1278,7 @@ def compute_sizes(root, *, available=None):
     root.rect = LayoutRect(root.rect.x, root.rect.y, *_to_rect(0, 0, root._size).size)
 
 
-def place(root, origin=(0, 0)):
+def place(root, *, origin=(0, 0)):
     """
     Position an already sized tree and notify its nodes.
 
@@ -1246,15 +1288,16 @@ def place(root, origin=(0, 0)):
         The root of the tree.
     origin : (float, float), optional
         Position of the root's top-left corner.
+
+    Raises
+    ------
+    ValueError
+        If a floating node's ``float_to`` is outside the tree, or floating
+        nodes attach to each other in a cycle.
     """
-    root._solving = True
-    try:
-        _place_pass(root, float(origin[0]), float(origin[1]))
-        _place_floating(root, root)
-        root.dirty = False
-        _notify(root)
-    finally:
-        root._solving = False
+    _place_pass(root, float(origin[0]), float(origin[1]))
+    _place_floating(root)
+    _notify(root)
 
 
 def solve(root, *, available=None, origin=(0, 0)):
@@ -1274,8 +1317,14 @@ def solve(root, *, available=None, origin=(0, 0)):
     -------
     LayoutRect
         The final rectangle of the root.
+
+    Raises
+    ------
+    ValueError
+        If the style is invalid, a floating node's ``float_to`` is outside the
+        tree, or floating nodes attach to each other in a cycle.
     """
     root.style.validate()
     compute_sizes(root, available=available)
-    place(root, origin)
+    place(root, origin=origin)
     return root.rect
