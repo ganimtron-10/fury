@@ -5,8 +5,6 @@ from tempfile import TemporaryDirectory as InTemporaryDirectory
 # from PIL import Image
 import numpy as np
 import numpy.testing as npt
-
-# import pytest
 import polyxios as px
 
 # from fury.decorators import skip_osx

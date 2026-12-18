@@ -23,9 +23,9 @@ from fury.actor.tests._helpers import (
 )
 from fury.lib import BufferUsage
 from fury.material import (
+    StreamlineBakedMaterial,
     StreamlinesMaterial,
-    _StreamlineBakedMaterial,
-    _StreamtubeBakedMaterial,
+    StreamtubeBakedMaterial,
 )
 
 
@@ -166,7 +166,7 @@ def test_streamtube_gpu_geometry_and_buffers():
         backend="gpu",
     )
 
-    assert isinstance(mesh.material, _StreamtubeBakedMaterial)
+    assert isinstance(mesh.material, StreamtubeBakedMaterial)
     assert mesh.n_lines == len(lines)
 
     line_lengths = np.array([line.shape[0] for line in lines], dtype=np.uint32)
@@ -239,7 +239,7 @@ def test_streamtube_gpu_color_broadcast_and_material_flags():
     assert np.allclose(mesh.color_buffer.data, expected_colors)
     assert mesh.color_components == 3
 
-    assert isinstance(mesh.material, _StreamtubeBakedMaterial)
+    assert isinstance(mesh.material, StreamtubeBakedMaterial)
     assert mesh.material.pick_write is False
     assert mesh.material.flat_shading is False
     assert mesh.material.end_caps is False
@@ -374,7 +374,7 @@ def test_streamlines_roi_metadata_and_reset():
 
     assert np.array_equal(wobj._line_lengths, np.array([2, 2], dtype=np.uint32))
     assert np.array_equal(wobj._line_offsets, np.array([0, 3], dtype=np.uint32))
-    assert isinstance(wobj.material, _StreamlineBakedMaterial)
+    assert isinstance(wobj.material, StreamlineBakedMaterial)
     assert wobj.material.roi_enabled is True
     assert wobj.material.roi_dim == roi_mask.shape
     assert np.allclose(wobj.roi_origin, (0.0, 0.0, 0.0))
@@ -610,7 +610,8 @@ def test_streamlines_filtered_streamlines_and_copy_src_usage():
     assert "Buffer" in str(exc_info.value)
 
 
-def test_streamtube_geometry_min_max_bounds():
+@pytest.mark.parametrize("offset", [0.0, 100.0, -100.0])
+def test_streamtube_geometry_min_max_bounds(offset):
     """Test that streamtube geometry stores min/max points correctly."""
     lines = [
         np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 4.0, 6.0]], dtype=np.float32),
@@ -618,14 +619,15 @@ def test_streamtube_geometry_min_max_bounds():
         np.array([[3.0, 8.0, 4.0], [4.0, 10.0, 5.0]], dtype=np.float32),
     ]
 
+    lines = [line + offset for line in lines]
     mesh = actor.streamtube(
         lines, colors=(1.0, 0.0, 0.0), radius=0.1, segments=6, backend="gpu"
     )
 
     positions = mesh.geometry.positions.data
 
-    expected_min = np.array([-5.0, -2.0, -1.0], dtype=np.float32)
-    expected_max = np.array([4.0, 10.0, 6.0], dtype=np.float32)
+    expected_min = np.array([-5.0, -2.0, -1.0], dtype=np.float32) + offset
+    expected_max = np.array([4.0, 10.0, 6.0], dtype=np.float32) + offset
 
     actual_min = positions[0]
     actual_max = positions[1]
@@ -635,6 +637,10 @@ def test_streamtube_geometry_min_max_bounds():
     )
     assert np.allclose(actual_max, expected_max), (
         f"Max point mismatch: expected {expected_max}, got {actual_max}"
+    )
+
+    np.testing.assert_allclose(
+        mesh.get_bounding_box(), np.stack([expected_min, expected_max])
     )
 
 

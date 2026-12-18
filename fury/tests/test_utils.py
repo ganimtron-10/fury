@@ -4,6 +4,7 @@ from scipy.ndimage import generate_binary_structure
 
 from fury.primitive import prim_tetrahedron
 from fury.utils import (
+    anisotropy_tangents,
     create_sh_basis_matrix,
     extract_surface_voxels,
     face_generation,
@@ -656,6 +657,25 @@ def test_voxel_mesh_by_object_face_orientation():
         assert len(np.unique(face)) == 3
 
 
+@pytest.mark.parametrize("triangulate", [False, True], ids=["quads", "triangles"])
+def test_voxel_mesh_by_object_faces_point_outward(triangulate):
+    """Every face normal points from its object voxel into empty space."""
+    volume = np.zeros((6, 7, 8), dtype=np.uint8)
+    volume[1:4, 1:5, 1:6] = 1
+    volume[1:3, 3:5, 4:6] = 0
+
+    mesh = voxel_mesh_by_object(volume, triangulate=triangulate)[1]
+    corners = mesh["verts"][mesh["faces"]]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    centers = corners.mean(axis=1)
+
+    inside = np.floor(centers - 0.5 * normals).astype(int)
+    outside = np.floor(centers + 0.5 * normals).astype(int)
+    assert np.all(volume[tuple(inside.T)] == 1)
+    assert np.all(volume[tuple(outside.T)] == 0)
+
+
 def test_voxel_mesh_by_object_large_volume():
     """Test with a larger volume to ensure scalability."""
     from fury.utils import voxel_mesh_by_object
@@ -821,3 +841,19 @@ def test_normals_from_v_f_empty_mesh():
     res_untyped = normals_from_v_f(v, np.array([]))
     assert res_untyped.shape == (3, 3)
     assert np.all(res_untyped == 0.0)
+
+
+def test_anisotropy_tangents_pole_fallback():
+    direction = np.array([0.0, 1.0, 0.0])
+    normals = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    positions = np.zeros((2, 3))
+    faces = np.zeros((1, 3), dtype=int)
+
+    tangents = anisotropy_tangents(positions, faces, normals, direction)
+
+    assert tangents.shape == (2, 4)
+    assert np.isfinite(tangents).all()
+    xyz = tangents[:, :3]
+    np.testing.assert_allclose(np.linalg.norm(xyz, axis=1), 1.0, atol=1e-6)
+    np.testing.assert_allclose(np.sum(xyz * normals, axis=1), 0.0, atol=1e-6)
+    np.testing.assert_allclose(xyz @ direction, 0.0, atol=1e-6)

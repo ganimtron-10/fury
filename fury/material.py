@@ -3,6 +3,7 @@
 import numpy as np
 
 from fury.colormap import normalize_colors
+from fury.deprecator import deprecate_with_version
 from fury.lib import (
     ImageBasicMaterial,
     LineArrowMaterial,
@@ -90,7 +91,7 @@ PBR_MATERIALS = ("standard", "physical")
 DEFAULT_PBR_ROUGHNESS = 0.5
 
 
-def _create_mesh_material(
+def create_mesh_material(
     *,
     material="phong",
     enable_picking=True,
@@ -193,6 +194,8 @@ def _create_mesh_material(
     -------
     MeshMaterial
         A mesh material object of the specified type with the given properties.
+        ``material='physical'`` gives a :class:`PBRMaterial`, a
+        ``MeshPhysicalMaterial`` subclass, so ``isinstance`` checks still work.
 
     Raises
     ------
@@ -207,7 +210,9 @@ def _create_mesh_material(
     ``coat_strength`` -> ``clearcoat``, ``coat_roughness`` ->
     ``clearcoat_roughness``, ``base_ior`` -> ``ior``, ``sheen_tint`` ->
     ``sheen_color``; ``roughness``, ``anisotropy``, ``anisotropy_rotation`` and
-    ``sheen`` keep their names.
+    ``sheen`` keep their names. :func:`fury.actor.manifest_pbr` applies these
+    properties to an existing mesh and :func:`fury.actor.pbr_group` builds one
+    object per center.
     """
     opacity = validate_opacity(opacity)
     color = validate_color(color, opacity, mode)
@@ -266,12 +271,12 @@ def _create_mesh_material(
     elif material == "standard":
         return MeshStandardMaterial(**args, **pbr_args)
     elif material == "physical":
-        return MeshPhysicalMaterial(**args, **pbr_args)
+        return PBRMaterial(**args, **pbr_args)
     else:
         raise ValueError(f"Unsupported material type: {material}")
 
 
-def _create_line_material(
+def create_line_material(
     *,
     material="basic",
     enable_picking=True,
@@ -359,7 +364,7 @@ def _create_line_material(
         raise ValueError(f"Unsupported material type: {material}")
 
 
-def _create_vector_field_material(
+def create_vector_field_material(
     cross_section,
     *,
     visibility=None,
@@ -433,7 +438,7 @@ def _create_vector_field_material(
         raise ValueError(f"Unsupported material type: {material}")
 
 
-def _create_points_material(
+def create_points_material(
     *,
     material="basic",
     color=(1.0, 1.0, 1.0),
@@ -524,7 +529,7 @@ def _create_points_material(
         raise ValueError(f"Unsupported material type: {material}")
 
 
-def _create_text_material(
+def create_text_material(
     *,
     color=(0, 0, 0),
     opacity=1.0,
@@ -590,7 +595,7 @@ def _create_text_material(
     )
 
 
-def _create_image_material(
+def create_image_material(
     *,
     clim=None,
     map=None,
@@ -633,6 +638,49 @@ def _create_image_material(
         alpha_mode=alpha_mode,
         depth_write=depth_write,
     )
+
+
+_create_mesh_material = deprecate_with_version(
+    "fury.material._create_mesh_material is deprecated, use "
+    "fury.material.create_mesh_material instead.",
+    since="2.2.0",
+    until="2.4.0",
+)(create_mesh_material)
+
+_create_line_material = deprecate_with_version(
+    "fury.material._create_line_material is deprecated, use "
+    "fury.material.create_line_material instead.",
+    since="2.2.0",
+    until="2.4.0",
+)(create_line_material)
+
+_create_vector_field_material = deprecate_with_version(
+    "fury.material._create_vector_field_material is deprecated, use "
+    "fury.material.create_vector_field_material instead.",
+    since="2.2.0",
+    until="2.4.0",
+)(create_vector_field_material)
+
+_create_points_material = deprecate_with_version(
+    "fury.material._create_points_material is deprecated, use "
+    "fury.material.create_points_material instead.",
+    since="2.2.0",
+    until="2.4.0",
+)(create_points_material)
+
+_create_text_material = deprecate_with_version(
+    "fury.material._create_text_material is deprecated, use "
+    "fury.material.create_text_material instead.",
+    since="2.2.0",
+    until="2.4.0",
+)(create_text_material)
+
+_create_image_material = deprecate_with_version(
+    "fury.material._create_image_material is deprecated, use "
+    "fury.material.create_image_material instead.",
+    since="2.2.0",
+    until="2.4.0",
+)(create_image_material)
 
 
 class VectorFieldThinLineMaterial(LineMaterial):
@@ -1056,9 +1104,9 @@ class StreamlinesMaterial(LineMaterial):
         self.uniform_buffer.update_full()
 
 
-class _StreamlineBakedMaterial(StreamlinesMaterial):
+class StreamlineBakedMaterial(StreamlinesMaterial):
     """
-    Initialize the internal baked streamline material.
+    Initialize the streamline material with GPU compute baking.
 
     Parameters
     ----------
@@ -1070,7 +1118,7 @@ class _StreamlineBakedMaterial(StreamlinesMaterial):
 
     def __init__(self, *, auto_detach=True, **kwargs):
         """
-        Initialize the internal baked streamline material.
+        Initialize the streamline material with GPU compute baking.
 
         Parameters
         ----------
@@ -1221,14 +1269,12 @@ class StreamtubeMaterial(MeshPhongMaterial):
         super().__init__(**kwargs)
 
 
-class _StreamtubeBakedMaterial(MeshPhongMaterial):
+class StreamtubeBakedMaterial(MeshPhongMaterial):
     """
-    Internal material for compute-shader-based streamtubes with auto-baking.
+    Material for compute-shader-based streamtubes with auto-baking.
 
-    This material is used internally by the streamtube actor when GPU compute
-    shaders are available. Users should not instantiate this directly; instead
-    use the ``streamtube()`` function which will automatically select the
-    appropriate implementation.
+    The ``streamtube()`` actor selects this material automatically when GPU
+    compute shaders are available.
 
     Parameters
     ----------
@@ -1242,11 +1288,6 @@ class _StreamtubeBakedMaterial(MeshPhongMaterial):
         If True, automatically switch to render-only material after baking.
     **kwargs : dict, optional
         Additional arguments forwarded to :class:`MeshPhongMaterial`.
-
-    Notes
-    -----
-    This is an internal class marked with a leading underscore. It should not
-    be used directly by end users.
     """
 
     uniform_type = dict(
@@ -1744,3 +1785,276 @@ class NetworkMaterial(PointsMaterial):
         """
         self.uniform_buffer.data["repulsion_strength"] = v
         self.uniform_buffer.update_full()
+
+
+_STANDARD_PROPERTIES = (
+    "metalness",
+    "roughness",
+    "emissive",
+    "emissive_intensity",
+    "emissive_map",
+    "env_map_intensity",
+    "metalness_map",
+    "roughness_map",
+    "normal_map",
+    "normal_scale",
+)
+_PHYSICAL_PROPERTIES = (
+    "anisotropy",
+    "anisotropy_map",
+    "anisotropy_rotation",
+    "clearcoat",
+    "clearcoat_normal_map",
+    "clearcoat_normal_scale",
+    "clearcoat_roughness",
+    "clearcoat_roughness_map",
+    "ior",
+    "iridescence",
+    "iridescence_ior",
+    "iridescence_map",
+    "iridescence_thickness_map",
+    "iridescence_thickness_range",
+    "sheen",
+    "sheen_color",
+    "sheen_color_map",
+    "sheen_roughness",
+    "sheen_roughness_map",
+    "specular",
+    "specular_intensity",
+    "specular_intensity_map",
+)
+_BASE_PROPERTIES = (
+    "color",
+    "opacity",
+    "side",
+    "flat_shading",
+    "pick_write",
+    "map",
+    "color_mode",
+    "wireframe",
+    "wireframe_thickness",
+)
+_PBR_PROPERTIES = (*_STANDARD_PROPERTIES, *_PHYSICAL_PROPERTIES, "env_map")
+
+
+def _shader_gated_property(name):
+    """
+    Create a MeshPhysicalMaterial property that recompiles the shader on change.
+
+    Parameters
+    ----------
+    name : str
+        Name of a ``MeshPhysicalMaterial`` strength property whose shader branch
+        pygfx compiles only when the value is non-zero.
+
+    Returns
+    -------
+    property
+        Property that mirrors ``name`` and tracks whether it is non-zero.
+    """
+    flag = f"{name}_enabled"
+
+    def fget(self):
+        """
+        Return the property value.
+
+        Parameters
+        ----------
+        self : PBRMaterial
+            Material being read.
+
+        Returns
+        -------
+        float
+            Current strength, ``0.0`` while the layer is disabled.
+        """
+        # Reading the flag while bindings are built makes pygfx recompile the
+        # shader when the flag flips.
+        if getattr(self._store, flag):
+            return getattr(MeshPhysicalMaterial, name).fget(self)
+        return 0.0
+
+    def fset(self, value):
+        """
+        Set the property value and track whether it is non-zero.
+
+        Parameters
+        ----------
+        self : PBRMaterial
+            Material being modified.
+        value : float
+            New strength.
+        """
+        getattr(MeshPhysicalMaterial, name).fset(self, value)
+        setattr(self._store, flag, bool(value))
+
+    return property(
+        fget,
+        fset,
+        doc=(
+            f"Strength of the {name} layer. Changing it between zero and "
+            "non-zero recompiles the shader."
+        ),
+    )
+
+
+# Relies on pygfx internals: the ``_store`` flags that shader bindings read, and
+# ``MeshPhysicalMaterial.__init__`` assigning ``_anisotropy`` directly. Checked
+# against pygfx 0.16.0; the toggle tests in test_material.py fail if a pygfx
+# change stops the shader from being rebuilt.
+class PBRMaterial(MeshPhysicalMaterial):
+    """
+    Physically based mesh material whose layers can be enabled after drawing.
+
+    pygfx compiles the ``clearcoat``, ``sheen``, ``iridescence`` and
+    ``anisotropy`` shader branches only when the value is non-zero while the
+    material is first drawn. This subclass rebuilds the shader whenever one of
+    them changes between zero and non-zero, so setting it later takes effect.
+
+    Parameters
+    ----------
+    **kwargs : dict
+        Properties forwarded to ``MeshPhysicalMaterial``.
+    """
+
+    clearcoat = _shader_gated_property("clearcoat")
+    sheen = _shader_gated_property("sheen")
+    iridescence = _shader_gated_property("iridescence")
+    anisotropy = _shader_gated_property("anisotropy")
+
+    def __init__(self, **kwargs):
+        """
+        Initialize the material and track which shader layers are enabled.
+
+        Parameters
+        ----------
+        **kwargs : dict
+            Keyword arguments forwarded to ``MeshPhysicalMaterial``.
+        """
+        super().__init__(**kwargs)
+        # pygfx assigns ``_anisotropy`` directly instead of using the setter.
+        self._store.anisotropy_enabled = bool(
+            MeshPhysicalMaterial.anisotropy.fget(self)
+        )
+
+
+def set_pbr_properties(material, properties):
+    """
+    Set PBR properties after checking that every name is allowed.
+
+    Parameters
+    ----------
+    material : PBRMaterial
+        Material to modify.
+    properties : dict
+        PBR property names and values: the ``MeshStandardMaterial`` and
+        ``MeshPhysicalMaterial`` properties, and ``env_map``.
+
+    Raises
+    ------
+    ValueError
+        If a name is not a PBR property. Nothing is set in that case.
+    """
+    unknown = sorted(set(properties) - set(_PBR_PROPERTIES))
+    if unknown:
+        raise ValueError(f"Unknown PBR material properties: {unknown}.")
+    for name, value in properties.items():
+        setattr(material, name, value)
+
+
+def to_pbr_material(material, *, properties=None):
+    """
+    Create a PBR material from a mesh material, keeping its shared properties.
+
+    Parameters
+    ----------
+    material : MeshBasicMaterial
+        Material to read, which is left unchanged. Its base properties are
+        copied, and the PBR properties of the ``MeshStandardMaterial`` and
+        ``MeshPhysicalMaterial`` it extends. Other PBR properties take the
+        defaults of ``create_mesh_material(material="physical")``.
+    properties : dict, optional
+        PBR properties set on the new material, see :func:`set_pbr_properties`.
+
+    Returns
+    -------
+    PBRMaterial
+        New material.
+
+    Raises
+    ------
+    ValueError
+        If ``properties`` has a name that is not a PBR property.
+
+    Notes
+    -----
+    ``env_map`` is not copied: a ``Scene`` assigns its skybox to the materials
+    it tracks, and a copy would stay behind when the background changes.
+    """
+    like = create_mesh_material(material="physical")
+    like.alpha_config = material.alpha_config
+    for name in _BASE_PROPERTIES:
+        setattr(like, name, getattr(material, name))
+    if material.depth_write_is_set:
+        like.depth_write = material.depth_write
+
+    if isinstance(material, MeshStandardMaterial):
+        names = _STANDARD_PROPERTIES
+        if isinstance(material, MeshPhysicalMaterial):
+            names += _PHYSICAL_PROPERTIES
+        for name in names:
+            setattr(like, name, getattr(material, name))
+
+    set_pbr_properties(like, properties or {})
+    return like
+
+
+_DEPRECATED_CLASS_ALIASES = {
+    "_StreamlineBakedMaterial": "StreamlineBakedMaterial",
+    "_StreamtubeBakedMaterial": "StreamtubeBakedMaterial",
+}
+
+
+def __getattr__(name):
+    """
+    Resolve deprecated private material class names.
+
+    Parameters
+    ----------
+    name : str
+        Attribute requested from the module.
+
+    Returns
+    -------
+    type
+        The public material class replacing the deprecated name.
+
+    Raises
+    ------
+    AttributeError
+        If ``name`` is not a deprecated alias.
+    ExpiredDeprecationError
+        If the deprecation period of the alias has ended.
+    """
+    if name not in _DEPRECATED_CLASS_ALIASES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    new_name = _DEPRECATED_CLASS_ALIASES[name]
+
+    @deprecate_with_version(
+        f"fury.material.{name} is deprecated, use fury.material.{new_name} instead.",
+        since="2.2.0",
+        until="2.4.0",
+        stacklevel=3,
+    )
+    def resolve_alias():
+        """
+        Return the public class for the deprecated alias.
+
+        Returns
+        -------
+        type
+            Public material class.
+        """
+        return globals()[new_name]
+
+    return resolve_alias()

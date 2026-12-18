@@ -21,7 +21,8 @@ files = [
     "viz_multi_screen.py",
     "viz_show.py",
     "viz_imgui.py",
-    "viz_text.py"
+    "viz_text.py",
+    "viz_freehand_drawing.py",
 
 ]
 
@@ -37,6 +38,7 @@ files = [
     "viz_slicer.py",
     "viz_skybox.py",
     "viz_pbr_interactive.py",
+    "viz_pbr_spheres.py",
     "viz_emwave_animation.py",
     "viz_vector_field.py",
     "viz_ellipsoid_slicer.py",
@@ -48,6 +50,8 @@ files = [
     "viz_brownian_motion.py",
     "viz_network.py",
     "viz_read_mesh.py",
+    "viz_read_gltf.py",
+    "viz_save_gltf.py",
     "viz_flight_simulator.py",
     "viz_solar_system.py",
     "viz_helical_solar_system.py",
@@ -64,14 +68,19 @@ files = [
     "viz_shapes.py",
     "viz_panel.py",
     "viz_sliders.py",
+    "viz_color_picker.py",
     "viz_button.py",
+    "viz_loader.py",
     "viz_playback_panel.py",
     "viz_tab_ui.py",
     "viz_card.py",
     "viz_image_container_2d.py",
+    "viz_icon.py",
     "viz_textblock.py",
     "viz_spinbox.py",
     "viz_textbox.py",
+    "viz_tree_ui.py",
+    "viz_tree_actor_modifier.py",
 ]
 
 [animation]

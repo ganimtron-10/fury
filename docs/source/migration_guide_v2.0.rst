@@ -525,12 +525,61 @@ backward-compatibility code was explicitly removed. (Ref: :ghpull:`1043`)
 * ``fury.ui.Card2D``
 * ``fury.ui.Checkbox``, ``fury.ui.RadioButton``  (Ref: :ghpull:`1305`)
 * ``fury.ui.PlaybackPanel``
+* ``fury.ui.Tree2D``, ``fury.ui.TreeNode2D``  (Ref: :ghpull:`1448`)
 
 **Action**: ``DrawPanel``, ``FileMenu2D``, ``GridUI``, and ``SpinBox``
 remain unavailable pending their PyGfx port; if you relied on those,
 consider an ImGui panel as a temporary substitute until they are ported.
 All other 0.12.x UI components have a PyGfx-backed equivalent listed
 above.
+
+Icons: Lucide pack and ``read_viz_icons``
+-----------------------------------------
+
+**Summary**
+
+The UI icons (``PlaybackPanel``, ``Checkbox``, ``RadioButton``, ``ComboBox2D``,
+``SpinBox``) now come from the `Lucide <https://lucide.dev>`_ icon pack
+(ISC license, with a subset derived from Feather under the MIT license). The
+pack is downloaded on first use from a ``fury-gl/fury-data`` release asset and
+cached in ``~/.fury/icons/lucide``. Every icon is available as ``<name>.png``,
+``<name>-pressed.png`` and ``<name>-filled.png``.
+
+``fury.data.read_viz_icons`` now defaults to ``style="lucide"`` instead of
+``"icomoon"``. A call that relied on the old default with an icomoon file name
+now raises ``FileNotFoundError``.
+
+.. code-block:: python
+
+   # FURY 0.12.x
+   path = read_viz_icons(fname="home3.png")
+
+   # FURY 2.0
+   path = read_viz_icons(fname="house.png")                      # Lucide
+   path = read_viz_icons(style="icomoon", fname="home3.png")     # legacy set
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Legacy icomoon / new_icons file
+     - Lucide file
+   * - ``play3.png``, ``pause2.png``, ``stop2.png``
+     - ``play.png``, ``pause.png``, ``square.png``
+   * - ``checkmark.png``, ``infinite.png``
+     - ``check.png``, ``infinity.png``
+   * - ``circle-up.png``, ``circle-down.png``
+     - ``circle-chevron-up.png``, ``circle-chevron-down.png``
+   * - ``circle-left.png``, ``circle-right.png``
+     - ``circle-chevron-left.png``, ``circle-chevron-right.png``
+   * - ``home3.png``, ``like.png``
+     - ``house.png``, ``heart.png``
+
+``fetch_viz_icons`` and ``fetch_viz_new_icons`` are unchanged, so the legacy
+sets stay available through ``style="icomoon"`` and ``style="new_icons"``.
+Icon names are listed at https://lucide.dev/icons. If an icon is listed there
+but FURY cannot find it, ``fury.data.fetch_viz_lucide_icons()`` extracts the
+pack again.
 
 
 13. FPS Display and Control
@@ -618,7 +667,10 @@ v2.0.0 stabilization):
    * - Removed / commented out
      - Notes
    * - ``fury.gltf``
-     - Optional; pending PyGfx port
+     - Replaced by ``fury.io.load_scene`` and ``fury.io.save_scene``, which
+       work on any scene format polyxios supports. They cover the node
+       hierarchy, transforms, vertex colors and normals; materials,
+       textures and animations are pending
    * - ``fury.interactor``
      - VTK interactor; removed with VTK
    * - ``fury.layout``
@@ -750,6 +802,27 @@ enforced across ``fury`` by ``tools/check_pep3102.py`` in the pre-commit hooks.
    Callables passed to ``primitive.repeat_primitive_function`` receive the
    ``func_args`` rows positionally, so ``prim_superquadric`` must be wrapped,
    for example ``lambda roundness=(1, 1): prim_superquadric(roundness=roundness)``.
+
+20. ``fury.actor.axes`` Labels
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Summary**
+
+``fury.actor.axes`` now draws a camera-facing X, Y and Z label at the
+tip of each arrow, in the arrow's color. The labels are children of the
+returned actor. Scenes that call ``axes()`` show them by default.
+
+.. code-block:: python
+
+   # FURY 2.1.0
+   axes_actor = actor.axes()
+
+   # FURY master
+   axes_actor = actor.axes()                   # labeled X, Y, Z
+   axes_actor = actor.axes(labels=None)        # previous look
+   axes_actor = actor.axes(labels=("a", "b", "c"))
+
+**Action**: pass ``labels=None`` to keep the unlabeled axes.
 
 Dependency Changes
 ~~~~~~~~~~~~~~~~~~

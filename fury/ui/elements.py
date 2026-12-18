@@ -1,6 +1,8 @@
 """UI components module."""
 
 __all__ = [
+    "Icon2D",
+    "Loader2D",
     "TexturedButton2D",
     "TextButton2D",
     "TextBox2D",
@@ -18,9 +20,13 @@ __all__ = [
     "PlaybackPanel",
     "Card2D",
     "SpinBox",
+    "TreeNode2D",
+    "Tree2D",
+    "ColorPicker",
 ]
 
 
+import logging
 from numbers import Number
 from string import printable
 import textwrap
@@ -29,10 +35,14 @@ import warnings
 from PIL import UnidentifiedImageError
 import numpy as np
 
-from fury.colormap import normalize_colors
+from fury.actor import create_mesh
+from fury.colormap import hsv2rgb, normalize_colors, rgb2hsv
 from fury.data import read_viz_icons
+from fury.geometry import buffer_to_geometry
 from fury.io import get_extension, load_image, load_image_texture
-from fury.lib import EventType
+from fury.lib import EventType, Texture
+from fury.material import create_mesh_material
+from fury.primitive import prim_ring
 from fury.ui.containers import ImageContainer2D, Panel2D
 from fury.ui.context import UIContext
 from fury.ui.core import (
@@ -43,14 +53,251 @@ from fury.ui.core import (
     Rectangle2D,
     Slider2D,
     TextBlock2D,
+    _ignore_wheel,
 )
 from fury.ui.helpers import clip_overflow
 
 TWO_PI = 2.0 * np.pi
+CARD_ACTION_SIZE = 24
+ICON_COLOR = "#444444"
+CARD_ACTION_COLORS = {
+    "default": "#6B7280",
+    "pressed": "#111827",
+    "selected": "#F43F5E",
+    "pressed-selected": "#E11D48",
+}
 
 LOWERS = r"`1234567890-=[]\;',./"
 UPPERS = r'~!@#$%^&*()_+{}|:"<>?'
 SHIFT_TRANS = str.maketrans(LOWERS, UPPERS)
+
+
+class Loader2D(UI):
+    """
+    A three-arc spinner with a dimming overlay and optional message.
+
+    Parameters
+    ----------
+    size : (float, float)
+        Width and height in logical pixels.
+    position : (float, float)
+        Top-left corner in logical pixels.
+    message : str or None
+        Text displayed beneath the spinner. None clears the text.
+
+    Raises
+    ------
+    TypeError
+        If `message` is not a string or None.
+
+    Notes
+    -----
+    The outer arc radius is capped at one quarter of the smaller loader
+    dimension.
+    """
+
+    DEGREES_PER_SECOND = 200
+    MAX_RADIUS = 72
+    RING_WIDTH = 0.08
+    RING_SEGMENTS = 108
+    ARCS = (
+        (1.0, 90, (0, 0, 1), 0),
+        (0.8, 80, (1, 0, 0), 30),
+        (0.6, 70, (1, 1, 0), 60),
+    )
+    MESSAGE_MARGIN = 32
+    MESSAGE_GAP = 12
+    MESSAGE_BOTTOM_MARGIN = 28
+
+    def __init__(self, *, size=(800, 800), position=(0, 0), message=None):
+        """Initialize the loader's visuals, message, and animation phase."""
+        if message is not None and not isinstance(message, str):
+            raise TypeError("message must be a string or None")
+        self._dims = np.asarray(size, dtype=float)
+        self._message = message or ""
+        self._phase = 0.0
+        self._visible = True
+        super().__init__(position=position)
+        self.set_visibility(True)
+
+    def _setup(self):
+        """Create the overlay, message, and three arc meshes."""
+        self.overlay = Rectangle2D(size=self._dims, color=(0, 0, 0), opacity=0.5)
+        self.text = TextBlock2D(
+            text=self._message,
+            font_size=18,
+            size=(1, 1),
+            justification="center",
+            color=(1, 1, 1),
+        )
+        self._children.extend((self.overlay, self.text))
+        self.arcs = []
+        for radius, sweep, color, _ in self.ARCS:
+            positions, indices = prim_ring(
+                inner_radius=radius - self.RING_WIDTH,
+                outer_radius=radius,
+                circumferential_segments=self.RING_SEGMENTS,
+                radial_segments=1,
+            )
+            triangles = round(sweep / 360 * self.RING_SEGMENTS * 2)
+            geometry = buffer_to_geometry(
+                positions=positions, indices=indices[:triangles]
+            )
+            material = create_mesh_material(
+                material="basic", mode="auto", alpha_mode="blend", depth_write=False
+            )
+            material.color = (*color, 1)
+            self.arcs.append(create_mesh(geometry=geometry, material=material))
+        for actor in (
+            self.overlay.actor,
+            *self.arcs,
+            self.text.actor,
+            self.text.background.actor,
+        ):
+            actor.material.alpha_mode = "blend"
+            actor.material.depth_test = False
+            actor.material.depth_write = False
+            actor.material.pick_write = False
+        self._update_rotations()
+
+    def _get_actors(self):
+        """
+        Return the directly owned arc meshes.
+
+        Returns
+        -------
+        list
+            Arc meshes, excluding the overlay and text actors.
+        """
+        return self.arcs
+
+    def _get_size(self):
+        """
+        Return the loader dimensions in logical pixels.
+
+        Returns
+        -------
+        ndarray
+            Width and height.
+        """
+        return self._dims
+
+    def _update_actors_position(self):
+        """Position and scale the overlay, arcs, and message bounding box."""
+        width, height = self._dims
+        position = self.get_position()
+        center = position + self._dims / 2
+        radius = min(self.MAX_RADIUS, width / 4, height / 4)
+        self.overlay.set_position(position)
+        for order, arc in enumerate(self.arcs, start=1):
+            arc.local.scale = (radius, radius, 1)
+            self.set_actor_position(arc, center, self.z_order, sub_order=order)
+        self.text.resize(
+            (
+                max(1, width - self.MESSAGE_MARGIN),
+                max(1, height / 2 - radius - self.MESSAGE_BOTTOM_MARGIN),
+            )
+        )
+        self.text.set_position(
+            (center[0] - self.text.size[0] / 2, center[1] + radius + self.MESSAGE_GAP)
+        )
+        self.update_layout()
+
+    def update_layout(self):
+        """Update message alignment while preserving overlay ordering."""
+        self.text.update_layout()
+        text_position = (
+            self.text.actor.local.x,
+            UIContext.canvas_size[1] - self.text.actor.local.y,
+        )
+        self.set_actor_position(
+            self.text.actor, text_position, self.z_order, sub_order=4
+        )
+        self.set_actor_position(
+            self.overlay.actor,
+            self.get_position() + self._dims / 2,
+            self.z_order,
+            sub_order=0,
+        )
+
+    def resize(self, size):
+        """
+        Resize the overlay and spinner in logical pixels.
+
+        Parameters
+        ----------
+        size : (float, float)
+            Width and height in logical pixels.
+        """
+        self._dims = np.asarray(size, dtype=float)
+        self.overlay.resize(self._dims)
+        self._update_actors_position()
+
+    def _update_rotations(self):
+        """Apply the shared animation phase and each arc's start angle."""
+        for arc, (_, _, _, start) in zip(self.arcs, self.ARCS, strict=True):
+            half_angle = np.deg2rad(self._phase + start) / 2
+            arc.local.rotation = (0, 0, np.sin(half_angle), np.cos(half_angle))
+
+    def advance(self, delta_time):
+        """
+        Advance rotation by elapsed seconds without changing geometry.
+
+        Parameters
+        ----------
+        delta_time : float
+            Elapsed time in seconds.
+        """
+        self._phase = (self._phase + self.DEGREES_PER_SECOND * delta_time) % 360
+        self._update_rotations()
+
+    @property
+    def message(self):
+        """
+        Get or set the message; None clears it.
+
+        Returns
+        -------
+        str
+            Displayed text, or an empty string when cleared.
+        """
+        return self._message
+
+    @message.setter
+    def message(self, message):
+        """
+        Set the message without revealing a hidden loader.
+
+        Parameters
+        ----------
+        message : str or None
+            Text beneath the arcs; None clears it.
+
+        Raises
+        ------
+        TypeError
+            If `message` is not a string or None.
+        """
+        if message is not None and not isinstance(message, str):
+            raise TypeError("message must be a string or None")
+        self._message = message or ""
+        self.text.message = self._message
+        self.text.update_alignment()
+        self.update_layout()
+        self.text.set_visibility(self._visible and bool(self._message))
+
+    def set_visibility(self, visibility):
+        """
+        Show or hide the composite, keeping empty messages hidden.
+
+        Parameters
+        ----------
+        visibility : bool
+            Whether to show the overlay, arcs, and non-empty message.
+        """
+        self._visible = bool(visibility)
+        super().set_visibility(self._visible)
+        self.text.set_visibility(self._visible and bool(self._message))
 
 
 class TexturedButton2D(Button2D):
@@ -60,13 +307,29 @@ class TexturedButton2D(Button2D):
     Parameters
     ----------
     states : dict
-        A mapping of state names to image file paths.
+        A mapping of state names to what the button shows in that state. Each
+        value is either an image file path, or a dictionary describing a Lucide
+        icon: ``{"icon": "heart", "color": "#F43F5E"}``. ``"icon"`` is the icon
+        name without extension and ``"color"`` its color, in any form accepted by
+        :func:`~fury.colormap.normalize_colors`, defaulting to the Lucide grey.
+        In the ``"selected"`` and ``"pressed-selected"`` states the filled version
+        of the icon is shown, so a toggled icon button turns solid. Icons without
+        a distinct filled version, such as ``x``, look the same. An icon name that
+        already ends in ``-filled`` is used as given. The alpha of ``color`` is
+        ignored.
     position : (float, float)
         Absolute coordinates (x, y) for placement.
     size : (int, int)
         Width and height in pixels.
     is_toggle : bool, optional
         If True, the button behaves as a toggle switch.
+
+    Raises
+    ------
+    ValueError
+        If a state dictionary has no ``"icon"`` key.
+    FileNotFoundError
+        If a state dictionary names an icon that is not in the Lucide pack.
     """
 
     def __init__(self, states, *, position=(0, 0), size=(30, 30), is_toggle=False):
@@ -76,12 +339,12 @@ class TexturedButton2D(Button2D):
 
     def _load_textures(self, states):
         """
-        Load state images into PyGfx textures.
+        Load state images and icons into PyGfx textures.
 
         Parameters
         ----------
         states : dict
-            Dictionary of state names to image file paths.
+            Dictionary of state names to image file paths or icon dictionaries.
 
         Returns
         -------
@@ -89,14 +352,28 @@ class TexturedButton2D(Button2D):
             A dictionary containing loaded Texture objects.
         """
         loaded = {}
-        for name, fname in states.items():
-            loaded[name] = load_image_texture(fname)
+        for name, state in states.items():
+            if isinstance(state, dict):
+                if "icon" not in state:
+                    raise ValueError(f"State {name!r} has no 'icon' key: {state!r}.")
+                filled = name in ("selected", "pressed-selected")
+                icon = state["icon"]
+                if filled and not str(icon).endswith("-filled"):
+                    icon = f"{icon}-filled"
+                glyph = _lucide_glyph(icon)
+                glyph[..., :3] = np.rint(
+                    normalize_colors(state.get("color", ICON_COLOR))[0][:3] * 255
+                )
+                loaded[name] = Texture(glyph, dim=2, generate_mipmaps=True)
+            else:
+                loaded[name] = load_image_texture(state)
         return loaded
 
     def _setup(self):
         """Set up the internal mesh actor."""
         dummy_img = np.zeros((1, 1, 4), dtype=np.uint8)
         self.child = ImageContainer2D(img_path=dummy_img, size=self._dims)
+        self._children.append(self.child)
         self.handle_events(self.child.actor)
 
     def update_visual_state(self):
@@ -114,6 +391,106 @@ class TexturedButton2D(Button2D):
         else:
             tint = 0.5 if self.is_pressed else (0.8 if self.is_hovered else 1.0)
             self.child.color = (tint, tint, tint)
+
+
+def _lucide_glyph(name):
+    """
+    Load a Lucide icon as a white glyph whose alpha channel is its coverage.
+
+    The pack stores each icon in a fixed grey. The white glyph lets the material
+    color, which multiplies the texture, set the displayed color exactly.
+
+    Parameters
+    ----------
+    name : str
+        Lucide icon name without extension, e.g. ``"house"``.
+
+    Returns
+    -------
+    ndarray
+        RGBA ``uint8`` image of the icon with RGB set to 255.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the pack has no icon called ``name``.
+    """
+    icon = load_image(read_viz_icons(fname=f"{name}.png"))
+    glyph = np.full_like(icon, 255)
+    glyph[..., 3] = icon[..., 3]
+    return glyph
+
+
+class Icon2D(ImageContainer2D):
+    """
+    Display a Lucide icon selected by name.
+
+    The icons come from the Lucide pack that FURY downloads on first use, see
+    https://lucide.dev/icons for the available names.
+
+    Parameters
+    ----------
+    name : str
+        Lucide icon name without extension, e.g. ``"house"`` or ``"arrow-up"``.
+    position : (float, float), optional
+        Absolute coordinates (x, y) of the top-left corner of the icon.
+    size : (int, int), optional
+        Width and height in pixels of the icon.
+    color : str, tuple, list or ndarray, optional
+        Color of the icon strokes in any form accepted by
+        :func:`~fury.colormap.normalize_colors`, such as a hex string or RGB
+        values in [0, 1] or [0, 255]. The default is the Lucide dark grey. The
+        alpha of an RGBA color is ignored.
+
+    Attributes
+    ----------
+    name : str
+        Name of the displayed icon. Assigning a new name swaps the icon.
+    color : (float, float, float)
+        Color of the icon strokes. Assigning a new color, in any form accepted
+        by :func:`~fury.colormap.normalize_colors`, recolors the icon.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``name`` is not an icon of the Lucide pack.
+    """
+
+    def __init__(self, name, *, position=(0, 0), size=(24, 24), color=ICON_COLOR):
+        """Initialize the icon."""
+        super().__init__(_lucide_glyph(name), position=position, size=size)
+        self.color = color
+        self._name = name
+
+    @property
+    def name(self):
+        """
+        Get the name of the displayed icon.
+
+        Returns
+        -------
+        str
+            Lucide icon name without extension.
+        """
+        return self._name
+
+    @name.setter
+    def name(self, name):
+        """
+        Display another Lucide icon.
+
+        Parameters
+        ----------
+        name : str
+            Lucide icon name without extension.
+
+        Raises
+        ------
+        FileNotFoundError
+            If ``name`` is not an icon of the Lucide pack.
+        """
+        self.set_img(_lucide_glyph(name))
+        self._name = name
 
 
 class TextButton2D(Button2D):
@@ -176,6 +553,7 @@ class TextButton2D(Button2D):
             justification="center",
             vertical_justification="middle",
         )
+        self._children.append(self.child)
         self.handle_events(self.child.actor)
         self.handle_events(self.child.background.actor)
 
@@ -484,28 +862,31 @@ class PlaybackPanel(UI):
         )
 
         icon_play_pause = {
-            "default": read_viz_icons(fname="play3.png"),
-            "pressed": read_viz_icons(fname="pause2.png"),
+            "default": read_viz_icons(fname="play-filled.png"),
+            "pressed": read_viz_icons(fname="pause-filled.png"),
         }
         icon_loop = {
-            "default": read_viz_icons(fname="checkmark.png"),
-            "pressed": read_viz_icons(fname="infinite.png"),
+            "default": read_viz_icons(fname="check.png"),
+            "pressed": read_viz_icons(fname="infinity.png"),
         }
 
         self._play_pause_btn = TexturedButton2D(
             states=icon_play_pause, size=(25, 25), is_toggle=True
         )
         self._stop_btn = TexturedButton2D(
-            states={"default": read_viz_icons(fname="stop2.png")}, size=(25, 25)
+            states={"default": read_viz_icons(fname="square-filled.png")},
+            size=(25, 25),
         )
         self._loop_btn = TexturedButton2D(
             states=icon_loop, size=(25, 25), is_toggle=True
         )
         self._speed_up_btn = TexturedButton2D(
-            states={"default": read_viz_icons(fname="plus.png")}, size=(15, 15)
+            states={"default": read_viz_icons(fname="plus.png")},
+            size=(25, 25),
         )
         self._slow_down_btn = TexturedButton2D(
-            states={"default": read_viz_icons(fname="minus.png")}, size=(15, 15)
+            states={"default": read_viz_icons(fname="minus.png")},
+            size=(25, 25),
         )
 
         self._progress_bar = LineSlider2D(
@@ -521,9 +902,9 @@ class PlaybackPanel(UI):
         self.panel.add_element(self._play_pause_btn, (10, 10))
         self.panel.add_element(self._stop_btn, (45, 10))
         self.panel.add_element(self._loop_btn, (80, 10))
-        self.panel.add_element(self._slow_down_btn, (125, 15))
-        self.panel.add_element(self.speed_text, (157, 15), anchor="center")
-        self.panel.add_element(self._speed_up_btn, (195, 15))
+        self.panel.add_element(self._slow_down_btn, (120, 10))
+        self.panel.add_element(self.speed_text, (165, 22), anchor="center")
+        self.panel.add_element(self._speed_up_btn, (185, 10))
 
         self._play_pause_btn.on_clicked = self._play_pause_callback
         self._stop_btn.on_clicked = lambda e: self.stop()
@@ -647,23 +1028,45 @@ class PlaybackPanel(UI):
         self.on_progress_bar_changed(slider.value)
         self.current_time = slider.value
 
+    @property
+    def playing(self):
+        """
+        Get the play state.
+
+        Returns
+        -------
+        bool
+            True if the controller is in the playing state.
+        """
+        return self._playing
+
+    @playing.setter
+    def playing(self, playing):
+        """
+        Set the play state and button without invoking any callback.
+
+        Parameters
+        ----------
+        playing : bool
+            True for the playing state, False for paused.
+        """
+        self._playing = bool(playing)
+        self._play_pause_btn.toggled = self._playing
+
     def play(self):
         """Set the controller to playing state."""
-        self._playing = True
-        self._play_pause_btn.toggled = True
+        self.playing = True
         self.on_play()
 
     def pause(self):
         """Set the controller to paused state."""
-        self._playing = False
-        self._play_pause_btn.toggled = False
+        self.playing = False
         self.on_pause()
 
     def stop(self):
         """Stop the playback and reset the timer."""
-        self._playing = False
+        self.playing = False
         self.current_time = 0
-        self._play_pause_btn.toggled = False
         self.on_stop()
 
     def loop(self):
@@ -938,6 +1341,11 @@ class TextBox2D(UI):
             y_anchor=Anchor.TOP,
             z_order=z_order,
         )
+
+    def reset_interaction_state(self):
+        """Cancel held modifiers without changing text, focus, or CapsLock."""
+        super().reset_interaction_state()
+        self._shift_pressed = False
 
     def _setup(self):
         """
@@ -1599,6 +2007,36 @@ class LineDoubleSlider2D(UI):
             height = self._length
         return np.array([width, height])
 
+    @property
+    def z_order(self):
+        """
+        Get the Z-order of the slider.
+
+        Returns
+        -------
+        int
+            Z-order of the slider.
+        """
+        return self._z_order
+
+    @z_order.setter
+    def z_order(self, z_order):
+        """
+        Set the Z-order of the slider, keeping handles and labels on top.
+
+        Parameters
+        ----------
+        z_order : int
+            The new Z-order.
+        """
+        if z_order == getattr(self, "_z_order", None):
+            return
+        UI.z_order.fset(self, z_order)
+        for handle in self.handles:
+            handle.z_order = z_order + 1
+        for text in self.texts:
+            text.z_order = z_order + 2
+
     def _update_actors_position(self):
         """Update the position of the track and handle actors."""
         pos = self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
@@ -2230,18 +2668,38 @@ class RangeSlider(UI):
         numpy.ndarray
             The width and height of the component.
         """
-        if self.orientation == "horizontal":
-            w = max(self.range_slider.size[0], self.value_slider.size[0])
-            h = self.range_slider.size[1] + self.value_slider.size[1]
-        else:
-            w = self.range_slider.size[0] + self.value_slider.size[0]
-            h = max(self.range_slider.size[1], self.value_slider.size[1])
-        return np.array([w, h])
+        range_offset, value_offset = self._slider_offsets()
+        width = max(
+            range_offset[0] + self.range_slider.size[0],
+            value_offset[0] + self.value_slider.size[0],
+        )
+        height = max(
+            range_offset[1] + self.range_slider.size[1],
+            value_offset[1] + self.value_slider.size[1],
+        )
+        return np.array([width, height])
+
+    def _slider_offsets(self):
+        """
+        Return where the two sliders sit relative to the component.
+
+        Returns
+        -------
+        tuple of ndarray
+            Offsets of the range slider and the value slider from the
+            top-left corner of the component.
+        """
+        range_center = np.asarray(self.range_slider_center, dtype=float)
+        value_center = np.asarray(self.value_slider_center, dtype=float)
+        origin = np.minimum(range_center, value_center)
+        return range_center - origin, value_center - origin
 
     def _update_actors_position(self):
         """Update the position of the internal sliders."""
-        self.range_slider.set_position(self.range_slider_center)
-        self.value_slider.set_position(self.value_slider_center)
+        pos = self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
+        range_offset, value_offset = self._slider_offsets()
+        self.range_slider.set_position(pos + range_offset)
+        self.value_slider.set_position(pos + value_offset)
 
     def range_slider_handle_move_callback(self, ui):
         """
@@ -2256,19 +2714,21 @@ class RangeSlider(UI):
         self.value_slider.max_value = self.range_slider.right_disk_value
 
 
-def _toggle_icon_states(name):
+def _toggle_icon_states(name, selected_name):
     """
     Build the four-state texture mapping for a toggle icon.
 
-    Uses the ``new_icons`` set, which provides an idle and a pressed image for
-    both the unselected and selected states of ``name`` (e.g. ``"checkbox"`` or
-    ``"circle"``): ``name.png``, ``name-selected.png``, ``name-pressed.png`` and
-    ``name-pressed-selected.png``.
+    Uses the Lucide icon pack, which provides an idle (``#444444``) and a pressed
+    (``#BBBBBB``) variant of both the unselected glyph ``name`` and the selected
+    glyph ``selected_name``: ``name.png``, ``selected_name.png``,
+    ``name-pressed.png`` and ``selected_name-pressed.png``.
 
     Parameters
     ----------
     name : str
-        Base name of the icon in the ``new_icons`` set.
+        Lucide icon name of the unselected glyph, e.g. ``"square"``.
+    selected_name : str
+        Lucide icon name of the selected glyph, e.g. ``"square-check"``.
 
     Returns
     -------
@@ -2277,12 +2737,10 @@ def _toggle_icon_states(name):
         ``"pressed-selected"`` to icon file paths.
     """
     return {
-        "default": read_viz_icons(style="new_icons", fname=f"{name}.png"),
-        "selected": read_viz_icons(style="new_icons", fname=f"{name}-selected.png"),
-        "pressed": read_viz_icons(style="new_icons", fname=f"{name}-pressed.png"),
-        "pressed-selected": read_viz_icons(
-            style="new_icons", fname=f"{name}-pressed-selected.png"
-        ),
+        "default": read_viz_icons(fname=f"{name}.png"),
+        "selected": read_viz_icons(fname=f"{selected_name}.png"),
+        "pressed": read_viz_icons(fname=f"{name}-pressed.png"),
+        "pressed-selected": read_viz_icons(fname=f"{selected_name}-pressed.png"),
     }
 
 
@@ -2376,8 +2834,9 @@ class ButtonGroup(UI):
         """
         Build the toggle-button icon states for this group.
 
-        The base implementation returns the checkbox icons. Subclasses override
-        this to provide their own icons, e.g. the radio button's circle icons.
+        The base implementation returns the Lucide ``square`` and ``square-check``
+        icons. Subclasses override this to provide their own icons, e.g. the radio
+        button's circle icons.
 
         Returns
         -------
@@ -2385,7 +2844,7 @@ class ButtonGroup(UI):
             Mapping of state names to icon file paths, as returned by
             :func:`_toggle_icon_states`.
         """
-        return _toggle_icon_states("checkbox")
+        return _toggle_icon_states("square", "square-check")
 
     def _setup(self):
         """Set up this UI component."""
@@ -2749,10 +3208,10 @@ class RadioButton(ButtonGroup):
 
     def _make_button_states(self):
         """
-        Build the radio button's circle icon states.
+        Build the radio button's Lucide circle icon states.
 
-        The ``circle`` icons show a ring when unselected and a ring with a
-        filled center dot when selected.
+        The ``circle`` icon shows a ring when unselected and ``circle-dot`` a ring
+        with a filled center dot when selected.
 
         Returns
         -------
@@ -2760,7 +3219,7 @@ class RadioButton(ButtonGroup):
             Mapping of state names to icon file paths, as returned by
             :func:`_toggle_icon_states`.
         """
-        return _toggle_icon_states("circle")
+        return _toggle_icon_states("circle", "circle-dot")
 
     def _handle_option_change(self, label):
         """
@@ -2895,8 +3354,8 @@ class ComboBox2D(UI):
         ) = self._calculate_layout(size)
 
         self._icon_files = {
-            "default": read_viz_icons(fname="circle-down.png"),
-            "pressed": read_viz_icons(fname="circle-up.png"),
+            "default": read_viz_icons(fname="circle-chevron-down.png"),
+            "pressed": read_viz_icons(fname="circle-chevron-up.png"),
         }
 
         super().__init__(position=position, z_order=z_order)
@@ -3067,7 +3526,7 @@ class ComboBox2D(UI):
     def _update_actors_position(self):
         """Update the position of the actors."""
         pos = self.get_position()
-        self.panel.set_position((pos[0], pos[1] - self.drop_menu_size[1]))
+        self.panel.set_position((pos[0], pos[1]))
 
     def _get_size(self):
         """
@@ -3811,6 +4270,9 @@ class ListBoxItem2D(UI):
         event : object
             The pygfx event.
         """
+        if self._element is None:
+            return
+
         modifiers = getattr(event, "modifiers", None) or ()
         multiselect = "Control" in modifiers
         range_select = "Shift" in modifiers
@@ -3826,6 +4288,2157 @@ class ListBoxItem2D(UI):
             Size to resize to.
         """
         self.background.resize(size)
+
+
+_LABEL_FONT_SIZE = 18
+_TREE_ICON_COLOR = "#E5E7EB"
+
+
+def _collect_ui_elements(ui_element, *, skip=None):
+    """
+    Collect a UI element and all the elements inside it.
+
+    Parameters
+    ----------
+    ui_element : UI
+        The UI element to start from.
+    skip : callable, optional
+        Called with each element. An element it returns True for is left
+        out, and so are the elements inside it.
+
+    Returns
+    -------
+    list
+        The element and its descendants, each listed once.
+    """
+    elements = []
+    seen = set()
+    pending = [ui_element]
+    while pending:
+        element = pending.pop()
+        if id(element) in seen or (skip is not None and skip(element)):
+            continue
+        seen.add(id(element))
+        elements.append(element)
+        pending.extend(_sub_elements(element))
+    return elements
+
+
+def _sub_elements(ui_element):
+    """
+    Return the UI elements directly inside a UI element.
+
+    Parameters
+    ----------
+    ui_element : UI
+        The UI element to look into.
+
+    Returns
+    -------
+    list
+        Its children, and the elements placed on it for a panel.
+    """
+    elements = list(ui_element._children)
+    elements.extend(child for child, _ in getattr(ui_element, "element_offsets", []))
+    return elements
+
+
+def _handles_wheel(ui_element):
+    """
+    Check whether a UI element reacts to wheel events itself.
+
+    Parameters
+    ----------
+    ui_element : UI
+        The UI element to check.
+
+    Returns
+    -------
+    bool
+        True if the element overrides the wheel handling of ``UI``, like
+        ``ListBox2D``, or has a wheel callback other than the default one
+        ``UI`` sets, like ``TextBox2D`` or a callback set by the user.
+    """
+    overrides_wheel = type(ui_element).wheel_callback is not UI.wheel_callback
+    return overrides_wheel or ui_element.on_wheel is not _ignore_wheel
+
+
+def _label_in_use_message(label):
+    """
+    Return the message of the error raised for a label used twice in a tree.
+
+    Parameters
+    ----------
+    label : str
+        The label.
+
+    Returns
+    -------
+    str
+        The message.
+    """
+    return f"The label {label!r} is already used in the tree. Labels must be unique."
+
+
+def _load_icon(icon):
+    """
+    Load an icon image.
+
+    Parameters
+    ----------
+    icon : str or dict or ndarray or None
+        Path or URL of the image, the image data, or a dictionary naming a
+        Lucide icon, ``{"icon": "folder", "color": "#FBBF24"}``, with the
+        color optional.
+
+    Returns
+    -------
+    ndarray or None
+        The image data, or None when no icon is given.
+
+    Raises
+    ------
+    ValueError
+        If a dictionary has no ``"icon"`` key.
+    FileNotFoundError
+        If a dictionary names an icon that is not in the Lucide pack.
+    """
+    if icon is None or isinstance(icon, np.ndarray):
+        return icon
+    if isinstance(icon, dict):
+        if "icon" not in icon:
+            raise ValueError(f"The icon has no 'icon' key: {icon!r}.")
+        glyph = _lucide_glyph(icon["icon"])
+        color = normalize_colors(icon.get("color", _TREE_ICON_COLOR))[0][:3]
+        glyph[..., :3] = np.rint(color * 255)
+        return glyph
+    return load_image(icon)
+
+
+class TreeNode2D(UI):
+    """
+    Node of a Tree2D UI.
+
+    A node has a title row, with an expand/collapse button, an optional icon
+    and a label, and a content area below it. The content area holds either
+    child nodes or other UI elements, and is shown while the node is
+    expanded.
+
+    Parameters
+    ----------
+    label : str
+        Label text of the node.
+    children : list of TreeNode2D, optional
+        Child nodes of the node.
+    icon : str or dict or ndarray, optional
+        Path, URL or image data of the icon placed next to the label, or a
+        Lucide icon, ``{"icon": "folder", "color": "#FBBF24"}``, see
+        :class:`TexturedButton2D`.
+    selected_icon : str or dict or ndarray, optional
+        Icon shown while the node is selected. When not given, ``icon`` is
+        shown in both states.
+    position : (float, float), optional
+        Absolute coordinates (x, y) of the top-left corner of the node.
+    size : (int, int), optional
+        Width and height of the node in pixels. With ``auto_resize`` the
+        height follows the content instead.
+    indent : int, optional
+        Indentation of the content, in pixels.
+    child_indent : int, optional
+        Extra indentation of the content, in pixels.
+    child_height : int, optional
+        Height of the title row of this node and of its child nodes.
+    color : list of 3 floats, optional
+        Background color of the title row.
+    opacity : float, optional
+        Background opacity of the title row.
+    expandable : bool, optional
+        Whether the node can be expanded and collapsed. A node that is not
+        expandable keeps the ``expanded`` state it is given.
+    expanded : bool, optional
+        Whether the node starts expanded.
+    selected_color : list of 3 floats, optional
+        Background color of the title row while the node is selected.
+    selectable : bool, optional
+        Whether clicking the title row selects the node. If False, clicking
+        the title row of a node with children expands or collapses it.
+    auto_resize : bool, optional
+        If True, the node changes its height to fit its content. If False,
+        the node keeps the height it is given and grows only when its
+        content needs more room.
+    multiselect : bool, optional
+        If False, selecting a node deselects every other node of the tree.
+        Only the value of the topmost node is used.
+    button_position : str, optional
+        Position of the expand/collapse button, either 'start' or 'end'.
+    z_order : int, optional
+        Stacking order of the TreeNode2D.
+
+    Attributes
+    ----------
+    parent : TreeNode2D or None
+        The node this node was added to, None for a node not added to any.
+    label : str
+        Label text of the node.
+    expanded : bool
+        Whether the node is expanded.
+    selected : bool
+        Whether the node is selected.
+    selectable : bool
+        Whether clicking the title row selects the node.
+    multiselect : bool
+        If False, selecting a node deselects every other node of the tree.
+        Only the value of the topmost node is used.
+    right_margin : int
+        Width in pixels kept free on the right of the rows, used by Tree2D
+        for its scroll bar.
+    on_node_select : callable
+        Called with the node after it is selected.
+    on_node_deselect : callable
+        Called with the node after it is deselected.
+    on_size_change : callable
+        Called with the node after its height changes, so that the node or
+        Tree2D holding it can lay itself out again.
+    on_selection_change : callable
+        Called with a node of this subtree after its selection changes. The
+        node holding this one uses it to pass the change up. On the topmost
+        node it applies ``multiselect``.
+    """
+
+    def __init__(
+        self,
+        label,
+        *,
+        children=None,
+        icon=None,
+        selected_icon=None,
+        position=(0, 0),
+        size=(200, 200),
+        indent=20,
+        child_indent=10,
+        child_height=25,
+        color=(0, 0, 0),
+        opacity=0.8,
+        expandable=True,
+        expanded=False,
+        selected_color=(0.8, 0.3, 0.3),
+        selectable=True,
+        auto_resize=True,
+        multiselect=True,
+        button_position="start",
+        z_order=0,
+    ):
+        """
+        Initialize the UI element.
+        """
+        if button_position not in ("start", "end"):
+            raise ValueError(
+                f"button_position must be 'start' or 'end', not {button_position!r}."
+            )
+        self._button_position = button_position
+        self._initial_children = children or []
+        self._icon_paths = {"unselected": icon, "selected": selected_icon}
+        self._icon_images = {
+            "unselected": _load_icon(icon),
+            "selected": _load_icon(selected_icon),
+        }
+
+        self.parent = None
+        self._label_index = {}
+        self._child_nodes = []
+        self._indent = int(indent)
+        self._child_indent = int(child_indent)
+        self._label = label
+        self._child_height = child_height
+        self._initial_size = size
+        self._min_height = int(size[1])
+        self._expandable = expandable
+        self._expanded = expanded
+        self._visible = True
+
+        self._selected = False
+        self.selectable = selectable
+        self._selected_color = selected_color
+        self._unselected_color = color
+        self._initial_opacity = opacity
+        self.multiselect = multiselect
+
+        self._auto_resize = auto_resize
+        self.right_margin = 0
+        self._drag_offset = None
+
+        self.on_node_select = lambda node: None
+        self.on_node_deselect = lambda node: None
+        self.on_size_change = lambda node: None
+        self.on_selection_change = self._apply_selection_policy
+
+        super().__init__(position=position, z_order=z_order)
+
+        self.on_left_mouse_button_pressed = self.left_button_pressed
+        self.on_left_mouse_button_dragged = self.left_button_dragged
+
+    def _setup(self):
+        """
+        Setup this UI element.
+        """
+        self.title_panel = Panel2D(
+            size=(self._initial_size[0], self.child_height),
+            color=self._unselected_color,
+            opacity=self._initial_opacity,
+        )
+        self.content_panel = Panel2D(size=self._initial_size)
+        self.label_text = TextBlock2D(
+            text=self._label, size=(self._initial_size[0], self.child_height)
+        )
+        self.label_image = ImageContainer2D(
+            img_path=np.zeros((1, 1, 4), dtype=np.uint8),
+            size=(self.child_height, self.child_height),
+        )
+        self.button = TexturedButton2D(
+            states={
+                "default": {"icon": "chevron-right", "color": _TREE_ICON_COLOR},
+                "pressed": {"icon": "chevron-down", "color": _TREE_ICON_COLOR},
+            },
+            size=(self._button_size(), self._button_size()),
+            is_toggle=True,
+        )
+
+        for element in (self.button, self.label_image, self.label_text):
+            self.title_panel.add_element(element, (0, 0))
+
+        self._children.extend([self.title_panel, self.content_panel])
+        self.title_panel.z_order = self.z_order
+        self.content_panel.z_order = self.z_order
+
+        self.button.on_clicked = lambda button: self.toggle_view()
+        for element in (
+            self.label_text,
+            self.label_image,
+            self.title_panel.background,
+        ):
+            element.on_left_mouse_button_clicked = lambda event: self._title_clicked()
+        for element in (
+            self.label_text,
+            self.label_image,
+            self.title_panel.background,
+            self.content_panel.background,
+        ):
+            element.on_left_mouse_button_pressed = lambda event: (
+                self.on_left_mouse_button_pressed(event)
+            )
+            element.on_left_mouse_button_dragged = lambda event: (
+                self.on_left_mouse_button_dragged(event)
+            )
+        for element in (
+            self.label_text,
+            self.label_image,
+            self.title_panel.background,
+            self.content_panel.background,
+            self.button,
+            self.button.child,
+        ):
+            element.on_wheel = lambda event: self.on_wheel(event)
+
+        self._show_icon()
+        for child in self._initial_children:
+            self.add_node(child)
+
+        self.expanded = self._expanded
+        self._update_title_visibility()
+        height = self._initial_size[1]
+        if self._auto_resize:
+            height = self.children_size() + self.child_height
+        self.resize((self._initial_size[0], height))
+
+    @property
+    def z_order(self):
+        """
+        Get the Z-order of the node.
+
+        Returns
+        -------
+        int
+            Z-order of the node.
+        """
+        return self._z_order
+
+    @z_order.setter
+    def z_order(self, z_order):
+        """
+        Set the Z-order of the node and of the elements inside it.
+
+        Parameters
+        ----------
+        z_order : int
+            The new Z-order.
+        """
+        if z_order == getattr(self, "_z_order", None):
+            return
+        UI.z_order.fset(self, z_order)
+        if hasattr(self, "title_panel"):
+            self._update_actors_position()
+
+    def _get_actors(self):
+        """
+        Get the actors composing this UI component.
+
+        Returns
+        -------
+        list
+            List of actors.
+        """
+        return []
+
+    def _update_actors_position(self):
+        """
+        Position the title row and the content area.
+
+        The hidden content of a collapsed node is moved when it is expanded.
+        """
+        self.title_panel.set_position(self.get_position())
+        if self.expanded:
+            self.content_panel.set_position(self._content_position())
+
+    def _content_position(self):
+        """
+        Return where the content area belongs.
+
+        Returns
+        -------
+        ndarray
+            Top-left corner of the content area, below the title row while
+            the node is expanded.
+        """
+        content_y = self.title_panel.size[1] if self.expanded else 0
+        return self.get_position() + np.array([0, content_y])
+
+    def _get_size(self):
+        """
+        Get the size of this UI component.
+
+        Returns
+        -------
+        (float, float)
+            Size of the component.
+        """
+        if self.expanded:
+            return (
+                self.title_panel.size[0],
+                self.title_panel.size[1] + self.content_panel.size[1],
+            )
+
+        return (self.title_panel.size[0], self.title_panel.size[1])
+
+    def _button_size(self):
+        """
+        Return the side of the expand/collapse button.
+
+        Returns
+        -------
+        int
+            Side of the button in pixels, 0 if the node is not expandable.
+        """
+        if not self._expandable:
+            return 0
+        return max(int(self.child_height * 0.7), 10)
+
+    def _content_x(self):
+        """
+        Return the horizontal offset of the content.
+
+        Returns
+        -------
+        int
+            Offset in pixels from the left edge of the content area.
+        """
+        return self._indent + self._child_indent
+
+    def _ui_elements(self):
+        """
+        Return the UI elements added to this node.
+
+        Returns
+        -------
+        list
+            UI elements that are not child nodes.
+        """
+        return [
+            child for child in self._child_nodes if not isinstance(child, TreeNode2D)
+        ]
+
+    def _forward_wheel(self, ui_element):
+        """
+        Pass wheel events over a UI element and its sub-elements to this node.
+
+        Elements that scroll on wheel events themselves, and the elements
+        inside them, keep their own handling.
+
+        Parameters
+        ----------
+        ui_element : UI
+            The UI element added to the node.
+        """
+        for element in _collect_ui_elements(ui_element, skip=_handles_wheel):
+            element.on_wheel = lambda event: self.on_wheel(event)
+
+    def _fitted_height(self):
+        """
+        Return the height the node should have.
+
+        Returns
+        -------
+        int
+            Height of the content plus the title row with ``auto_resize``.
+            Otherwise the height the node was given, or more when the content
+            needs it.
+        """
+        content_height = self.children_size() + self.child_height
+        if self._auto_resize:
+            return content_height
+        return max(self._min_height, content_height)
+
+    def _fit_to_content(self):
+        """Lay out the node again and report the change in height."""
+        self.resize((self.title_panel.size[0], self._fitted_height()))
+        self.on_size_change(self)
+
+    def _on_child_size_change(self, node):
+        """
+        Lay out the node again after a child node changed its height.
+
+        Parameters
+        ----------
+        node : TreeNode2D
+            The child node whose height changed.
+        """
+        self.resize((self.title_panel.size[0], self._fitted_height()), recursive=False)
+        self.on_size_change(self)
+
+    def _update_title_visibility(self):
+        """Show the button and icon only when they apply and the row is shown."""
+        has_content = bool(self._child_nodes)
+        self.button.set_visibility(self._visible and self._expandable and has_content)
+        shows_icon = self._current_icon() is not None
+        self.label_image.set_visibility(self._visible and shows_icon)
+
+    def _attach_to_scene(self, ui_element):
+        """
+        Add the actors of a UI element to the scene this node is drawn in.
+
+        A scene collects the actors of a UI element once, when the element
+        is added to it, so content added later would not be drawn.
+
+        Parameters
+        ----------
+        ui_element : UI
+            The UI element added to the node.
+        """
+        scene = self.title_panel.background.actor.parent
+        if scene is None:
+            return
+        for element in _collect_ui_elements(ui_element):
+            new_actors = [actor for actor in element.actors if actor.parent is None]
+            if new_actors:
+                scene.add(*new_actors)
+
+    def _top_node(self):
+        """
+        Return the node at the top of the tree this node belongs to.
+
+        Returns
+        -------
+        TreeNode2D
+            The node without a parent, which keeps the labels of the tree.
+        """
+        node = self
+        while node.parent is not None:
+            node = node.parent
+        return node
+
+    def add_node(self, node):
+        """
+        Add a child node to the current node.
+
+        The node keeps its expanded and selected state and takes this node's
+        ``child_height``. If only one node may be selected, a selected node
+        added here deselects the others.
+
+        Parameters
+        ----------
+        node : TreeNode2D
+            Node element that is to be added.
+
+        Raises
+        ------
+        TypeError
+            If ``node`` is not a TreeNode2D.
+        ValueError
+            If this node holds UI elements, ``node`` already has a parent,
+            this node is inside ``node``, or a label of ``node`` or the nodes
+            below it is already used below the top node of the tree.
+        """
+        if not isinstance(node, TreeNode2D):
+            raise TypeError("node must be a TreeNode2D instance.")
+        if self._ui_elements():
+            raise ValueError("A tree node with UI elements cannot have child nodes.")
+        if node.parent is not None:
+            raise ValueError(
+                f"{node.label!r} is already a child of {node.parent.label!r}."
+            )
+        if node is self or any(inner is self for inner in node.iter_nodes()):
+            raise ValueError("A node cannot be added below itself.")
+
+        label_index = self._top_node()._label_index
+        new_labels = {}
+        for new_node in [node, *node.iter_nodes()]:
+            if new_node.label in label_index or new_node.label in new_labels:
+                raise ValueError(_label_in_use_message(new_node.label))
+            new_labels[new_node.label] = new_node
+
+        if node.child_height != self.child_height:
+            logging.warning(
+                f"{node.label!r} takes the child_height of {self.label!r}: "
+                f"{self.child_height} instead of {node.child_height}."
+            )
+        node.child_height = self.child_height
+        self._child_nodes.append(node)
+        node.parent = self
+        node._label_index = {}
+        label_index.update(new_labels)
+
+        node.on_size_change = self._on_child_size_change
+        node.on_selection_change = lambda changed: self.on_selection_change(changed)
+        node.on_left_mouse_button_pressed = lambda event: (
+            self.on_left_mouse_button_pressed(event)
+        )
+        node.on_left_mouse_button_dragged = lambda event: (
+            self.on_left_mouse_button_dragged(event)
+        )
+        node.on_wheel = lambda event: self.on_wheel(event)
+
+        child_width = self.title_panel.size[0] - self.right_margin - self._content_x()
+        node.resize((max(child_width, 1), node._fitted_height()))
+        self.content_panel.add_element(
+            node, (self._content_x(), self.children_size() - node.size[1])
+        )
+        self._attach_to_scene(node)
+        node.set_visibility(self._visible and self.expanded)
+        self._update_title_visibility()
+        self._on_child_size_change(node)
+        for added in [node, *node.iter_nodes()]:
+            if added.selected:
+                self.on_selection_change(added)
+
+    def add_element(self, element, *, coords=(0, 0)):
+        """
+        Add a UI element to the current node.
+
+        Parameters
+        ----------
+        element : UI
+            UI element that is to be added.
+        coords : (int, int), optional
+            Offset in pixels of the element's top-left corner from the
+            top-left corner of the indented content area. The content area
+            grows to fit the element.
+
+        Raises
+        ------
+        TypeError
+            If ``element`` is a TreeNode2D; use ``add_node`` instead.
+        ValueError
+            If this node holds child nodes, or ``coords`` are not two whole
+            pixel values.
+
+        Notes
+        -----
+        Wheel events over the element and the elements inside it are passed
+        to the node, so they scroll a Tree2D holding it. Elements that react
+        to wheel events themselves, like ``ListBox2D``, or that already have
+        a wheel callback, keep their handling.
+        """
+        if isinstance(element, TreeNode2D):
+            raise TypeError("Use add_node to add a TreeNode2D.")
+        if any(isinstance(child, TreeNode2D) for child in self._child_nodes):
+            raise ValueError("A tree node with child nodes cannot have UI elements.")
+        coords = np.asarray(coords, dtype=float)
+        if coords.shape != (2,) or np.any(coords % 1):
+            raise ValueError(f"coords must be two whole pixel values, not {coords}.")
+
+        self._child_nodes.append(element)
+        self.content_panel.add_element(
+            element, (self._content_x() + int(coords[0]), int(coords[1]))
+        )
+        self._attach_to_scene(element)
+        self._forward_wheel(element)
+        element.set_visibility(self._visible and self.expanded)
+        self._update_title_visibility()
+        self._fit_to_content()
+
+    def resize(self, size, *, recursive=True):
+        """
+        Resize the Tree Node.
+
+        Parameters
+        ----------
+        size : (int, int)
+            New width and height in pixels.
+        recursive : bool, optional
+            If True, all the children nodes are resized as well.
+        """
+        width = size[0] - self.right_margin
+
+        self.title_panel.resize((size[0], self.child_height))
+        self.content_panel.resize((size[0], max(size[1] - self.child_height, 1)))
+        self._layout_title(width)
+
+        offsets = {
+            id(element): offset
+            for element, offset in self.content_panel.element_offsets
+        }
+        current_y = 0
+        for child in self._child_nodes:
+            if not isinstance(child, TreeNode2D):
+                continue
+            if recursive:
+                child.resize((width - self._content_x(), child._fitted_height()))
+            child_offset = (self._content_x(), current_y)
+            if not np.array_equal(offsets[id(child)], child_offset):
+                self.content_panel.update_element(child, child_offset)
+            current_y += child.size[1]
+
+        if self.expanded and not np.array_equal(
+            self.content_panel.get_position(), self._content_position()
+        ):
+            self._update_actors_position()
+
+    def _layout_title(self, width):
+        """
+        Place the button, icon and label in the title row.
+
+        Parameters
+        ----------
+        width : int
+            Width of the title row available to them, in pixels.
+        """
+        button_size = self._button_size()
+        button_y = (self.child_height - button_size) // 2
+        icon_size = self.child_height if self.has_icon else 0
+        self.button.resize((button_size, button_size))
+        self.label_image.resize((max(icon_size, 1), max(icon_size, 1)))
+
+        if self._button_position == "start":
+            button_x = 0
+            icon_x = button_size + 5
+            text_x = button_size + (icon_size + 15 if self.has_icon else 10)
+            text_width = width - text_x
+        else:
+            button_x = width - button_size - 10
+            icon_x = 0
+            text_x = icon_size + 10 if self.has_icon else 5
+            text_width = button_x - text_x
+
+        text_width = max(text_width, 1)
+        font_size = min(_LABEL_FONT_SIZE, int(self.child_height * 0.72))
+        if self.label_text.font_size != font_size:
+            self.label_text.font_size = font_size
+        self.label_text.resize((text_width, self.child_height))
+        self._fit_label(text_width)
+        self.title_panel.update_element(self.button, (int(button_x), int(button_y)))
+        self.title_panel.update_element(self.label_image, (int(icon_x), 0))
+        self.title_panel.update_element(self.label_text, (int(text_x), 0))
+
+    def _fit_label(self, width):
+        """
+        Show as much of the label as fits on one line of the title row.
+
+        Parameters
+        ----------
+        width : int
+            Width available to the label, in pixels.
+        """
+        fit_key = (self._label, width, self.child_height, self.label_text.font_size)
+        if getattr(self, "_label_fit", None) == fit_key:
+            return
+        self._label_fit = fit_key
+
+        def fits(text):
+            """
+            Show a text in the label and check that it fits on one line.
+
+            Parameters
+            ----------
+            text : str
+                Text to show.
+
+            Returns
+            -------
+            bool
+                True if the text fits the width and the row height.
+            """
+            self.label_text.message = text
+            text_width, text_height = self.label_text.get_text_actor_size()
+            return text_width <= width and text_height <= self.child_height
+
+        if fits(self._label):
+            return
+        low, high = 0, len(self._label)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if fits(self._label[:middle].rstrip() + "..."):
+                low = middle
+            else:
+                high = middle - 1
+        if low:
+            self.label_text.message = self._label[:low].rstrip() + "..."
+        else:
+            self.label_text.message = ""
+
+    def toggle_view(self):
+        """Expand the node if it is collapsed, and collapse it otherwise."""
+        self.expanded = not self.expanded
+
+    def children_size(self):
+        """
+        Return the size occupied by the children vertically.
+
+        Returns
+        -------
+        int
+            Size occupied by the children.
+        """
+        elements = self._ui_elements()
+        if not elements:
+            return int(sum(child.size[1] for child in self._child_nodes))
+
+        bottom = 0
+        for element, offset in self.content_panel.element_offsets:
+            if any(element is added for added in elements):
+                bottom = max(bottom, offset[1] + element.size[1])
+        return int(bottom + self.child_height // 2)
+
+    def set_visibility(self, visibility):
+        """
+        Set visibility of this UI component.
+
+        Parameters
+        ----------
+        visibility : bool
+            True if the component is to be visible, False otherwise.
+        """
+        self._visible = visibility
+        self.title_panel.set_visibility(visibility)
+        self._update_title_visibility()
+        self.set_content_visibility(visibility and self.expanded)
+
+    def set_content_visibility(self, visibility):
+        """
+        Set content's visibility of this UI component.
+
+        Child nodes keep their own content hidden while they are collapsed.
+
+        Parameters
+        ----------
+        visibility : bool
+            True if the content is to be visible, False otherwise.
+        """
+        self.content_panel.set_visibility(visibility)
+
+    def get_child(self, child_label):
+        """
+        Get the child node with a given label.
+
+        Parameters
+        ----------
+        child_label : str
+            Label of the child node.
+
+        Returns
+        -------
+        TreeNode2D
+            The child node.
+
+        Raises
+        ------
+        ValueError
+            If no child node has this label.
+        """
+        for child in self._child_nodes:
+            if isinstance(child, TreeNode2D) and child.label == child_label:
+                return child
+        raise ValueError(f"{self.label!r} has no child node {child_label!r}.")
+
+    def iter_nodes(self):
+        """
+        Iterate over all the nodes below this node, depth first.
+
+        Yields
+        ------
+        TreeNode2D
+            Each node of the subtree, not including this node.
+        """
+        for child in self._child_nodes:
+            if isinstance(child, TreeNode2D):
+                yield child
+                yield from child.iter_nodes()
+
+    @property
+    def child_nodes(self):
+        """
+        Return the children of the current node.
+
+        Returns
+        -------
+        list
+            Child nodes, or the UI elements added to this node.
+        """
+        return list(self._child_nodes)
+
+    @property
+    def has_icon(self):
+        """
+        Check whether the node shows an icon.
+
+        Returns
+        -------
+        bool
+            True if an icon or a selected icon is set.
+        """
+        return any(image is not None for image in self._icon_images.values())
+
+    @property
+    def color(self):
+        """
+        Get the background color of the title panel.
+
+        Returns
+        -------
+        list of 3 floats
+            Background color.
+        """
+        return self.title_panel.color
+
+    @color.setter
+    def color(self, color):
+        """
+        Set background color of the title panel.
+
+        Parameters
+        ----------
+        color : list of 3 floats
+            The new background color.
+        """
+        self.title_panel.color = color
+
+    @property
+    def opacity(self):
+        """
+        Get the background opacity of title panel.
+
+        Returns
+        -------
+        float
+            Background opacity.
+        """
+        return self.title_panel.opacity
+
+    @opacity.setter
+    def opacity(self, opacity):
+        """
+        Set the background opacity of title panel.
+
+        Parameters
+        ----------
+        opacity : float
+            The new opacity.
+        """
+        self.title_panel.opacity = opacity
+
+    @property
+    def content_color(self):
+        """
+        Return the background color of the content panel.
+
+        Returns
+        -------
+        list of 3 floats
+            Background color of the content panel.
+        """
+        return self.content_panel.color
+
+    @content_color.setter
+    def content_color(self, color):
+        """
+        Set background color of the content panel.
+
+        Parameters
+        ----------
+        color : list of 3 floats
+            The new color.
+        """
+        self.content_panel.color = color
+
+    @property
+    def content_opacity(self):
+        """
+        Get the background opacity of content panel.
+
+        Returns
+        -------
+        float
+            Background opacity.
+        """
+        return self.content_panel.opacity
+
+    @content_opacity.setter
+    def content_opacity(self, opacity):
+        """
+        Set the background opacity of content panel.
+
+        Parameters
+        ----------
+        opacity : float
+            The new opacity.
+        """
+        self.content_panel.opacity = opacity
+
+    @property
+    def expandable(self):
+        """
+        Get whether the node can be expanded and collapsed.
+
+        Returns
+        -------
+        bool
+            True if the node shows an expand/collapse button.
+        """
+        return self._expandable
+
+    @expandable.setter
+    def expandable(self, expandable):
+        """
+        Set whether the node can be expanded and collapsed.
+
+        Parameters
+        ----------
+        expandable : bool
+            True to show the expand/collapse button.
+        """
+        self._expandable = expandable
+        self.button.toggled = self.expanded
+        self._update_title_visibility()
+        self._layout_title(self.title_panel.size[0] - self.right_margin)
+
+    @property
+    def selected_color(self):
+        """
+        Get the title row color used while the node is selected.
+
+        Returns
+        -------
+        list of 3 floats
+            Selected color.
+        """
+        return self._selected_color
+
+    @selected_color.setter
+    def selected_color(self, color):
+        """
+        Set the title row color used while the node is selected.
+
+        Parameters
+        ----------
+        color : list of 3 floats
+            Selected color.
+        """
+        self._selected_color = color
+        if self._selected:
+            self.color = color
+
+    @property
+    def unselected_color(self):
+        """
+        Get the title row color used while the node is not selected.
+
+        Returns
+        -------
+        list of 3 floats
+            Unselected color.
+        """
+        return self._unselected_color
+
+    @unselected_color.setter
+    def unselected_color(self, color):
+        """
+        Set the title row color used while the node is not selected.
+
+        Parameters
+        ----------
+        color : list of 3 floats
+            Unselected color.
+        """
+        self._unselected_color = color
+        if not self._selected:
+            self.color = color
+
+    @property
+    def label(self):
+        """
+        Get the label text of the node.
+
+        Returns
+        -------
+        str
+            Label text.
+        """
+        return self._label
+
+    @label.setter
+    def label(self, label):
+        """
+        Set the label text of the node.
+
+        Text wider than the title row is shortened with an ellipsis. In a
+        Tree2D, nodes are looked up by label, so a node added to a tree
+        cannot take a label used by another node of the tree.
+
+        Parameters
+        ----------
+        label : str
+            New label text.
+
+        Raises
+        ------
+        ValueError
+            If the node was added to a tree and another node of it has this
+            label.
+        """
+        if self.parent is not None and label != self._label:
+            label_index = self._top_node()._label_index
+            if label in label_index:
+                raise ValueError(_label_in_use_message(label))
+            del label_index[self._label]
+            label_index[label] = self
+        self._label = label
+        self._layout_title(self.title_panel.size[0] - self.right_margin)
+
+    @property
+    def child_height(self):
+        """
+        Get the height of title panels.
+
+        Returns
+        -------
+        int
+            Height of the title panels.
+        """
+        return self._child_height
+
+    @child_height.setter
+    def child_height(self, height):
+        """
+        Set the height of title panels.
+
+        Parameters
+        ----------
+        height : int
+            New height of the title panels.
+        """
+        if height == self._child_height:
+            return
+        self._child_height = height
+
+        for node in self._child_nodes:
+            if isinstance(node, TreeNode2D):
+                node.child_height = height
+        if hasattr(self, "title_panel"):
+            self._fit_to_content()
+
+    @property
+    def expanded(self):
+        """
+        Get the expanded state of the node.
+
+        Returns
+        -------
+        bool
+            True if the node is expanded, False otherwise.
+        """
+        return self._expanded
+
+    @expanded.setter
+    def expanded(self, expanded):
+        """
+        Set the expanded state of the node.
+
+        Collapsing a node also collapses its expandable child nodes. The
+        node holding this one is told about the change in height.
+
+        Parameters
+        ----------
+        expanded : bool
+            True if the node is to be expanded, False otherwise.
+        """
+        if expanded:
+            self._expanded = True
+            if self._expandable:
+                self.button.toggled = True
+            self.set_content_visibility(self._visible)
+        else:
+            self._collapse_subtree()
+        self._update_actors_position()
+        self.on_size_change(self)
+
+    def _collapse_subtree(self):
+        """
+        Collapse this node and the nodes below it.
+
+        The nodes are laid out again without reporting each change, so the
+        node holding this one is told only once.
+        """
+        for child in self._child_nodes:
+            if isinstance(child, TreeNode2D) and child._expandable:
+                child._collapse_subtree()
+        self._expanded = False
+        if self._expandable:
+            self.button.toggled = False
+        self.set_content_visibility(False)
+        self.resize((self.title_panel.size[0], self._fitted_height()), recursive=False)
+
+    @property
+    def icon(self):
+        """
+        Get the icon of the label.
+
+        Returns
+        -------
+        str or ndarray or None
+            Path or image data of the icon.
+        """
+        return self._icon_paths["unselected"]
+
+    @icon.setter
+    def icon(self, icon):
+        """
+        Set the icon of the current node.
+
+        Parameters
+        ----------
+        icon : str or dict or ndarray or None
+            Path, URL, image data or Lucide icon dictionary of the icon. None
+            removes the icon.
+        """
+        self.set_icon(icon)
+
+    @property
+    def selected_icon(self):
+        """
+        Get the icon shown while the node is selected.
+
+        Returns
+        -------
+        str or ndarray or None
+            Path or image data of the selected icon.
+        """
+        return self._icon_paths["selected"]
+
+    @selected_icon.setter
+    def selected_icon(self, selected_icon):
+        """
+        Set the icon shown while the node is selected.
+
+        Parameters
+        ----------
+        selected_icon : str or dict or ndarray or None
+            Path, URL, image data or Lucide icon dictionary of the selected
+            icon. None removes it, so ``icon`` is shown in both states.
+        """
+        self._icon_paths["selected"] = selected_icon
+        self._icon_images["selected"] = _load_icon(selected_icon)
+        self._show_icon()
+        self._layout_title(self.title_panel.size[0] - self.right_margin)
+
+    def set_icon(self, icon, *, selected_icon=None):
+        """
+        Set the icon of the current node.
+
+        Parameters
+        ----------
+        icon : str or dict or ndarray or None
+            Path, URL, image data or Lucide icon dictionary of the icon. None
+            removes the icon.
+        selected_icon : str or dict or ndarray, optional
+            Icon shown while the node is selected. When not given, the
+            current selected icon is kept.
+        """
+        self._icon_paths["unselected"] = icon
+        self._icon_images["unselected"] = _load_icon(icon)
+        if selected_icon is not None:
+            self._icon_paths["selected"] = selected_icon
+            self._icon_images["selected"] = _load_icon(selected_icon)
+
+        self._show_icon()
+        self._update_title_visibility()
+        self._layout_title(self.title_panel.size[0] - self.right_margin)
+
+    def _current_icon(self):
+        """
+        Return the icon image matching the selection state.
+
+        Returns
+        -------
+        ndarray or None
+            The selected icon while selected, when set, and the icon
+            otherwise.
+        """
+        if self._selected and self._icon_images["selected"] is not None:
+            return self._icon_images["selected"]
+        return self._icon_images["unselected"]
+
+    def _show_icon(self):
+        """Display the icon matching the selection state."""
+        image = self._current_icon()
+        if image is not None:
+            self.label_image.set_img(image)
+        if hasattr(self, "button"):
+            self._update_title_visibility()
+
+    @property
+    def selected(self):
+        """
+        Get the selection state of the node.
+
+        Returns
+        -------
+        bool
+            True if the node is selected.
+        """
+        return self._selected
+
+    @selected.setter
+    def selected(self, selected):
+        """
+        Select or deselect the node.
+
+        Parameters
+        ----------
+        selected : bool
+            True to select the node, False to deselect it.
+        """
+        selected = bool(selected)
+        if selected == self._selected:
+            return
+
+        self._selected = selected
+        self.color = self._selected_color if selected else self._unselected_color
+        self._show_icon()
+        if selected:
+            self.on_node_select(self)
+        else:
+            self.on_node_deselect(self)
+        self.on_selection_change(self)
+
+    @property
+    def selected_nodes(self):
+        """
+        Get the selected nodes below this node.
+
+        Returns
+        -------
+        list of TreeNode2D
+            Selected nodes of the subtree, depth first.
+        """
+        return [node for node in self.iter_nodes() if node.selected]
+
+    def _title_clicked(self):
+        """Select a selectable node, or expand or collapse any other node."""
+        if self.selectable:
+            self.toggle_selection()
+        elif self._expandable and self._child_nodes:
+            self.toggle_view()
+
+    def toggle_selection(self):
+        """Select the node if it is not selected, and deselect it otherwise."""
+        if self.selectable:
+            self.selected = not self.selected
+
+    def clear_selections(self):
+        """Deselect every node below this node."""
+        for node in self.selected_nodes:
+            node.selected = False
+
+    def _apply_selection_policy(self, node):
+        """
+        Deselect the other nodes when only one node may be selected.
+
+        Parameters
+        ----------
+        node : TreeNode2D
+            The node whose selection changed.
+        """
+        if self.multiselect or not node.selected:
+            return
+        for other in [self, *self.iter_nodes()]:
+            if other is not node and other.selected:
+                other.selected = False
+
+    def left_button_pressed(self, event):
+        """
+        Start dragging the node.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pygfx pointer event.
+        """
+        self._drag_offset = np.array([event.x, event.y]) - self.get_position()
+
+    def left_button_dragged(self, event):
+        """
+        Move the node with the pointer.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pygfx pointer event.
+        """
+        if self._drag_offset is not None:
+            self.set_position(np.array([event.x, event.y]) - self._drag_offset)
+
+
+class Tree2D(UI):
+    """
+    Render nodes in tree form.
+
+    Rows that do not fit in the visible area are hidden, and the tree can be
+    scrolled with the mouse wheel or the scroll bar.
+
+    Parameters
+    ----------
+    structure : list of dicts
+        [{'node': ['child', 'child']}, .....]. Each dict has one key, the
+        label of a node, and a list of the labels of its children. A key
+        that is already the label of a node adds the children to that node.
+        Labels must be unique, since nodes are looked up by label.
+    tree_name : str, optional
+        Label for the tree.
+    position : (float, float), optional
+        Absolute coordinates (x, y) of the top-left corner of the
+        UI component.
+    size : (int, int), optional
+        Width and height of the Tree2D in pixels, including the scroll bar.
+    node_height : int, optional
+        Height of the title row of each node, in pixels.
+    color : list of 3 floats, optional
+        Background color of the title row and body of the Tree2D. Node rows
+        keep the TreeNode2D default color.
+    opacity : float, optional
+        Background opacity of the title row and body of the Tree2D.
+    indent : int, optional
+        Indentation of each level of nodes built from ``structure``.
+    multiselect : bool, optional
+        If False, selecting a node deselects every other node of the tree.
+    button_position : str, optional
+        Position of the collapse/expand button, either 'start' or 'end'.
+    icon : str or dict or ndarray, optional
+        Path, URL, image data or Lucide icon dictionary of the icon placed
+        next to the label of each node built from ``structure``.
+    selected_icon : str or dict or ndarray, optional
+        Icon shown while a node is selected. When not given, ``icon`` is
+        shown in both states.
+    scroll_bar_inactive_color : list of 3 floats, optional
+        Color of the scroll bar when it is not being dragged.
+    scroll_bar_active_color : list of 3 floats, optional
+        Color of the scroll bar while it is being dragged.
+    z_order : int, optional
+        Stacking order of the Tree2D. Its rows are drawn two layers above it,
+        as elements of a Panel2D are.
+
+    Attributes
+    ----------
+    nodes : list of TreeNode2D
+        Top-level nodes of the Tree2D.
+    nodes_dict : dict
+        All nodes of the Tree2D by label.
+    multiselect : bool
+        If False, selecting a node deselects every other node of the tree.
+    selected_nodes : list of TreeNode2D
+        Selected nodes of the tree.
+    view_offset : float
+        How far the rows are scrolled, in pixels.
+    scroll_step_size : float
+        Pixels the rows move per pixel of scroll-bar drag; 0 when the rows
+        fit and there is nothing to scroll.
+    scroll_init_position : float
+        Pointer position the current scroll-bar drag is measured from.
+    """
+
+    def __init__(
+        self,
+        structure,
+        *,
+        tree_name="",
+        position=(0, 0),
+        size=(300, 300),
+        node_height=25,
+        color=(0, 0, 0),
+        opacity=0.8,
+        indent=25,
+        multiselect=True,
+        button_position="start",
+        icon=None,
+        selected_icon=None,
+        scroll_bar_inactive_color=(0.6, 0.2, 0.2),
+        scroll_bar_active_color=(0.9, 0.0, 0.0),
+        z_order=0,
+    ):
+        """
+        Initialize the UI element.
+        """
+        self._structure = structure
+        self._tree_name = tree_name
+        self._indent = indent
+        self._nodes = []
+        self._node_height = node_height
+        self._size = size
+        self._multiselect = multiselect
+        self._button_position = button_position
+        self._icon = _load_icon(icon)
+        self._selected_icon = _load_icon(selected_icon)
+        self._tree_color = color
+        self._tree_opacity = opacity
+        self.scroll_bar_active_color = scroll_bar_active_color
+        self.scroll_bar_inactive_color = scroll_bar_inactive_color
+        self.view_offset = 0
+        self.scroll_init_position = 0
+        self.scroll_step_size = 0
+        self._last_wheel_event = None
+        self._drag_offset = None
+        self._visible = True
+
+        super().__init__(position=position, z_order=z_order)
+
+    def _setup(self):
+        """Setup this UI element."""
+        self._generate_tree(self._structure)
+
+        self.base_node = TreeNode2D(
+            label=self._tree_name,
+            children=self._nodes,
+            expandable=False,
+            expanded=True,
+            selectable=False,
+            indent=self._indent,
+            child_indent=0,
+            child_height=self._node_height,
+            color=self._tree_color,
+            opacity=self._tree_opacity,
+            auto_resize=True,
+            size=self._size,
+            multiselect=self.multiselect,
+            button_position=self._button_position,
+            z_order=self.z_order,
+        )
+        self.base_node.content_color = self._tree_color
+        self.base_node.content_opacity = self._tree_opacity
+        self._children.append(self.base_node)
+
+        self.scroll_bar = Rectangle2D(
+            size=(self._scroll_bar_width(self._size), self._node_height),
+            color=self.scroll_bar_inactive_color,
+            opacity=1.0,
+        )
+        self.scroll_bar.z_order = self.z_order + 1
+        self._children.append(self.scroll_bar)
+
+        self.scroll_bar.on_left_mouse_button_pressed = self.scroll_click_callback
+        self.scroll_bar.on_left_mouse_button_released = self.scroll_release_callback
+        self.scroll_bar.on_left_mouse_button_dragged = self.scroll_drag_callback
+        self.scroll_bar.on_wheel = self.wheel_scroll
+
+        self.base_node.on_size_change = lambda node: self.update_scrollbar()
+        self.base_node.on_wheel = self.wheel_scroll
+        self.base_node.on_left_mouse_button_pressed = self.left_button_pressed
+        self.base_node.on_left_mouse_button_dragged = self.left_button_dragged
+
+        self.resize(self._size)
+
+    @property
+    def z_order(self):
+        """
+        Get the Z-order of the Tree2D.
+
+        Returns
+        -------
+        int
+            Z-order of the Tree2D.
+        """
+        return self._z_order
+
+    @z_order.setter
+    def z_order(self, z_order):
+        """
+        Set the Z-order of the Tree2D, keeping the scroll bar above the rows.
+
+        Parameters
+        ----------
+        z_order : int
+            The new Z-order.
+        """
+        if z_order == getattr(self, "_z_order", None):
+            return
+        UI.z_order.fset(self, z_order)
+        if hasattr(self, "scroll_bar"):
+            self.scroll_bar.z_order = z_order + 1
+            self.update_scrollbar()
+
+    @property
+    def multiselect(self):
+        """
+        Get whether several nodes can be selected at once.
+
+        Returns
+        -------
+        bool
+            True if several nodes can be selected.
+        """
+        return self._multiselect
+
+    @multiselect.setter
+    def multiselect(self, multiselect):
+        """
+        Set whether several nodes can be selected at once.
+
+        Parameters
+        ----------
+        multiselect : bool
+            If False, selecting a node deselects every other node, and only
+            the first selected node is kept.
+        """
+        self._multiselect = multiselect
+        if hasattr(self, "base_node"):
+            self.base_node.multiselect = multiselect
+            if not multiselect:
+                for node in self.selected_nodes[1:]:
+                    node.selected = False
+
+    @property
+    def tree_name(self):
+        """
+        Get the label of the tree's title row.
+
+        Returns
+        -------
+        str
+            Name of the tree.
+        """
+        return self.base_node.label
+
+    @tree_name.setter
+    def tree_name(self, tree_name):
+        """
+        Set the label of the tree's title row.
+
+        Parameters
+        ----------
+        tree_name : str
+            New name of the tree.
+        """
+        self.base_node.label = tree_name
+
+    def _get_actors(self):
+        """
+        Get the actors composing this UI component.
+
+        Returns
+        -------
+        list
+            List of actors.
+        """
+        return []
+
+    def _update_actors_position(self):
+        """Position the rows, the fixed title row and the scroll bar."""
+        self.base_node.set_position(
+            self.get_position() - np.array([0, self.view_offset])
+        )
+        self.base_node.title_panel.set_position(self.get_position())
+
+        scroll_x = int(self.get_position()[0] + self._size[0] - self.scroll_bar.size[0])
+        track_y = int(self.get_position()[1] + self.base_node.child_height)
+
+        visible_height = max(self._size[1] - self.base_node.child_height, 0)
+        actual_height = self.base_node.children_size()
+
+        handle_y = track_y
+        if actual_height > visible_height:
+            fraction = self.view_offset / (actual_height - visible_height)
+            handle_y = int(
+                track_y + fraction * (visible_height - self.scroll_bar.size[1])
+            )
+        self.scroll_bar.set_position((scroll_x, handle_y))
+
+        self._clip_to_viewport()
+
+    def _clip_to_viewport(self):
+        """
+        Hide the parts of the tree content outside the visible area.
+
+        The title row of the tree stays in place, and the rows scrolling
+        under it are hidden.
+        """
+        top = self.get_position()[1]
+        bottom = top + self._size[1]
+        title_elements = _collect_ui_elements(self.base_node.title_panel)
+        body = self.base_node.content_panel.background
+        full_width = [*title_elements, body, self.base_node.content_panel]
+        title_ids = {id(element) for element in full_width}
+        row_elements = [
+            element
+            for element in self._shown_elements()
+            if id(element) not in title_ids
+        ]
+        right = self.get_position()[0] + self._size[0]
+        self._clip_elements(title_elements, top, bottom, right)
+        self._clip_elements([body], top + self.base_node.child_height, bottom, right)
+        self._clip_elements(
+            row_elements,
+            top + self.base_node.child_height,
+            bottom,
+            right - self.scroll_bar.size[0],
+        )
+
+    def _shown_elements(self):
+        """
+        Collect the UI elements of the tree that are not inside collapsed nodes.
+
+        Returns
+        -------
+        list
+            The UI elements, each listed once.
+        """
+        nodes = [self.base_node, *self.base_node.iter_nodes()]
+        hidden = {id(node.content_panel) for node in nodes if not node.expanded}
+        elements = []
+        seen = set()
+        pending = [self.base_node]
+        while pending:
+            element = pending.pop()
+            if id(element) in seen or id(element) in hidden:
+                continue
+            seen.add(id(element))
+            elements.append(element)
+            pending.extend(_sub_elements(element))
+        return elements
+
+    def _clip_elements(self, elements, top, bottom, right):
+        """
+        Hide the parts of UI elements outside a band of the tree.
+
+        Text is drawn in screen space, so the clipping test only sees its
+        anchor point. Its planes are moved by the distance from the anchor to
+        the edges of the text block, which hides a text block unless it is
+        entirely inside the band.
+
+        Parameters
+        ----------
+        elements : list of UI
+            The UI elements to clip.
+        top : float
+            Top of the band, in canvas pixels from the top.
+        bottom : float
+            Bottom of the band, in canvas pixels from the top.
+        right : float
+            Right edge of the band, in canvas pixels from the left.
+        """
+        left = self.get_position()[0]
+        canvas_height = UIContext.canvas_size[1]
+        canvas_top = canvas_height - top
+        canvas_bottom = canvas_height - bottom
+        clipping_planes = [
+            (1, 0, 0, left),
+            (-1, 0, 0, -right),
+            (0, 1, 0, canvas_bottom),
+            (0, -1, 0, -canvas_top),
+        ]
+        for element in elements:
+            if isinstance(element, TextBlock2D):
+                anchor_x, anchor_y = element.actor.world.position[:2]
+                block_left = element.get_position()[0]
+                block_right = block_left + element.size[0]
+                block_top = canvas_height - element.get_position()[1]
+                block_bottom = block_top - element.size[1]
+                element.actor.material.clipping_planes = [
+                    (1, 0, 0, left + anchor_x - block_left),
+                    (-1, 0, 0, -(right - (block_right - anchor_x))),
+                    (0, 1, 0, canvas_bottom + anchor_y - block_bottom),
+                    (0, -1, 0, -(canvas_top - (block_top - anchor_y))),
+                ]
+                continue
+            for actor in element.actors:
+                actor.material.clipping_planes = clipping_planes
+
+    def update_scrollbar(self):
+        """Update the scroll bar, and show it only when the rows overflow."""
+        visible_height = max(self._size[1] - self.base_node.child_height, 0)
+        actual_height = self.base_node.children_size()
+
+        overflows = actual_height > visible_height
+        if overflows:
+            self.scroll_bar.height = int(
+                max(20, visible_height * visible_height / actual_height)
+            )
+            track_space = max(visible_height - self.scroll_bar.size[1], 1)
+            self.scroll_step_size = (actual_height - visible_height) / track_space
+            self.view_offset = min(self.view_offset, actual_height - visible_height)
+            self.view_offset = max(0, self.view_offset)
+        else:
+            self.view_offset = 0
+            self.scroll_step_size = 0
+
+        self.base_node.content_panel.resize(
+            (self._size[0], max(actual_height, visible_height, 1))
+        )
+        self.scroll_bar.set_visibility(self._visible and overflows)
+        self._update_actors_position()
+
+    def set_visibility(self, visibility):
+        """
+        Set visibility of this UI component.
+
+        Parameters
+        ----------
+        visibility : bool
+            True if the component is to be visible, False otherwise.
+        """
+        self._visible = visibility
+        self.base_node.set_visibility(visibility)
+        self.update_scrollbar()
+
+    def left_button_pressed(self, event):
+        """
+        Start dragging the Tree2D.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pygfx pointer event.
+        """
+        self._drag_offset = np.array([event.x, event.y]) - self.get_position()
+
+    def left_button_dragged(self, event):
+        """
+        Move the Tree2D with the pointer.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pygfx pointer event.
+        """
+        if self._drag_offset is not None:
+            self.set_position(np.array([event.x, event.y]) - self._drag_offset)
+
+    def scroll_click_callback(self, event):
+        """
+        Handle scroll bar click.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pygfx pointer event.
+        """
+        self.scroll_bar.color = self.scroll_bar_active_color
+        self.scroll_init_position = event.y
+
+    def scroll_release_callback(self, event):
+        """
+        Handle scroll bar release.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pygfx pointer event.
+        """
+        self.scroll_bar.color = self.scroll_bar_inactive_color
+
+    def scroll_drag_callback(self, event):
+        """
+        Handle scroll bar drag.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pygfx pointer event.
+        """
+        if self.scroll_step_size == 0:
+            return
+        start_offset = self.view_offset
+        self.view_offset += (
+            event.y - self.scroll_init_position
+        ) * self.scroll_step_size
+        self.update_scrollbar()
+        moved = (self.view_offset - start_offset) / self.scroll_step_size
+        self.scroll_init_position += moved
+
+    def wheel_scroll(self, event):
+        """
+        Handle mouse wheel scroll events.
+
+        Scrolls the tree view by one row. ``TexturedButton2D`` registers
+        handlers on its image's actor as well as the image itself, so the
+        same event can arrive twice from a node's button; it is applied only
+        once.
+
+        Parameters
+        ----------
+        event : WheelEvent
+            The pygfx wheel event.
+        """
+        if event is self._last_wheel_event:
+            return
+        self._last_wheel_event = event
+        if self.scroll_step_size == 0:
+            return
+
+        if event.dy > 0:
+            self.view_offset += self.base_node.child_height
+        elif event.dy < 0:
+            self.view_offset -= self.base_node.child_height
+
+        self.update_scrollbar()
+
+    def _get_size(self):
+        """
+        Get the size of this UI component.
+
+        Returns
+        -------
+        (float, float)
+            Size of the visible area, including the scroll bar.
+        """
+        return self._size
+
+    def _generate_tree(self, structure):
+        """
+        Generate the structure of the Tree2D.
+
+        Parameters
+        ----------
+        structure : list of dicts
+            [{'node': ['child', 'child']}, .....].
+
+        Raises
+        ------
+        ValueError
+            If an entry is not a dict with one key and a list of labels, or
+            a label is used twice.
+        """
+        nodes = {}
+        for entry in structure:
+            if (
+                not isinstance(entry, dict)
+                or len(entry) != 1
+                or not isinstance(next(iter(entry.values())), (list, tuple))
+            ):
+                raise ValueError(
+                    "Each structure entry must be a dict with one node label as "
+                    f"key and a list of child labels as value, not {entry!r}."
+                )
+            parent_label, child_labels = next(iter(entry.items()))
+
+            if parent_label in nodes:
+                parent_node = nodes[parent_label]
+            else:
+                parent_node = self._make_node(parent_label)
+                nodes[parent_label] = parent_node
+                self._nodes.append(parent_node)
+
+            for child_label in child_labels:
+                if child_label in nodes:
+                    raise ValueError(_label_in_use_message(child_label))
+                child_node = self._make_node(child_label)
+                nodes[child_label] = child_node
+                parent_node.add_node(child_node)
+
+    def _make_node(self, label):
+        """
+        Create a node with the settings of the tree.
+
+        Parameters
+        ----------
+        label : str
+            Label of the node.
+
+        Returns
+        -------
+        TreeNode2D
+            The new node.
+        """
+        return TreeNode2D(
+            label=label,
+            indent=self._indent,
+            child_indent=0,
+            child_height=self._node_height,
+            multiselect=self.multiselect,
+            button_position=self._button_position,
+            icon=self._icon,
+            selected_icon=self._selected_icon,
+        )
+
+    def _scroll_bar_width(self, size):
+        """
+        Return the width of the scroll bar for a Tree2D size.
+
+        Parameters
+        ----------
+        size : (int, int)
+            Width and height of the Tree2D in pixels.
+
+        Returns
+        -------
+        int
+            Width of the scroll bar in pixels.
+        """
+        return max(int(size[0] / 30), 1)
+
+    def resize(self, size):
+        """
+        Resize the Tree2D.
+
+        The rows get the width left of the scroll bar, and scrolling is
+        turned off when every row fits in the new height.
+
+        Parameters
+        ----------
+        size : (int, int)
+            New width and height in pixels, including the scroll bar.
+        """
+        sb_width = self._scroll_bar_width(size)
+        self._size = (int(size[0]), int(size[1]))
+        self.scroll_bar.resize((sb_width, self.scroll_bar.size[1]))
+        self.base_node.right_margin = sb_width
+        self.base_node.resize(
+            (
+                self._size[0],
+                self.base_node.children_size() + self.base_node.child_height,
+            )
+        )
+        self.update_scrollbar()
+
+    def add_node(self, node):
+        """
+        Add a top-level node to the tree.
+
+        Parameters
+        ----------
+        node : TreeNode2D
+            The node to add below the tree's title row.
+
+        Raises
+        ------
+        TypeError
+            If ``node`` is not a TreeNode2D.
+        ValueError
+            If a label of the added nodes is already used in the tree.
+        """
+        if not isinstance(node, TreeNode2D):
+            raise TypeError("node must be a TreeNode2D instance.")
+        self.base_node.add_node(node)
+        self._nodes.append(node)
+
+    def add_content(self, node, content, *, coords=(0, 0)):
+        """
+        Add content to a specific node.
+
+        Parameters
+        ----------
+        node : str
+            Label of the node.
+        content : UI or TreeNode2D
+            The content that is to be added in the node. A TreeNode2D keeps
+            its own indent, button position and icon.
+        coords : (int, int), optional
+            Offset in pixels of a UI element's top-left corner from the
+            top-left corner of the node's indented content area. Not used for
+            a TreeNode2D.
+
+        Raises
+        ------
+        KeyError
+            If no node has the label ``node``.
+        ValueError
+            If a label of the added nodes is already used in the tree, the
+            node would hold both child nodes and UI elements, or ``coords``
+            are not whole pixel values.
+        """
+        target = self.get_node(node)
+        if isinstance(content, TreeNode2D):
+            if tuple(coords) != (0, 0):
+                logging.warning("coords is not used when adding a TreeNode2D.")
+            target.add_node(content)
+        else:
+            target.add_element(content, coords=coords)
+
+    def get_node(self, node):
+        """
+        Get the node with a given label.
+
+        Parameters
+        ----------
+        node : str
+            Label of the node.
+
+        Returns
+        -------
+        TreeNode2D
+            The node.
+
+        Raises
+        ------
+        KeyError
+            If no node has this label.
+        """
+        return self.base_node._label_index[node]
+
+    @property
+    def selected_nodes(self):
+        """
+        Get the selected nodes of the tree.
+
+        Returns
+        -------
+        list of TreeNode2D
+            Selected nodes, depth first.
+        """
+        return self.base_node.selected_nodes
+
+    @property
+    def nodes(self):
+        """
+        Get the top-level nodes of the Tree2D.
+
+        Returns
+        -------
+        list
+            List of nodes.
+        """
+        return list(self._nodes)
+
+    @property
+    def nodes_dict(self):
+        """
+        Get all the nodes of the Tree2D by label.
+
+        Returns
+        -------
+        dict
+            Dict with label, node as key, value.
+        """
+        return {
+            node.label: node
+            for top_node in self._nodes
+            for node in [top_node, *top_node.iter_nodes()]
+        }
 
 
 # class FileMenu2D(UI):
@@ -4650,6 +7263,12 @@ class Card2D(UI):
         Width of the border in pixels.
     maintain_aspect : bool, optional
         If True, the image is scaled to maintain its aspect ratio.
+    actions : sequence of str, optional
+        Lucide icon names shown as a row of icon buttons at the bottom of the
+        card, for example ``["heart", "bookmark"]``, each one unique. Each is a
+        toggle button, see the ``actions`` attribute to react to clicks. The card
+        must be wide enough for the buttons and tall enough for the row below its
+        texts.
     z_order : int, optional
         The stacking priority of the card.
 
@@ -4663,6 +7282,14 @@ class Card2D(UI):
         Displays the body text on the card.
     panel : :class:`Panel2D`
         The background panel that holds all card elements.
+    actions : dict
+        Maps each action icon name to its :class:`TexturedButton2D`. Empty when the
+        card has no actions.
+
+    Raises
+    ------
+    ValueError
+        If ``actions`` has repeated names, or the card is too small for them.
     """
 
     def __init__(
@@ -4683,9 +7310,14 @@ class Card2D(UI):
         border_color=(1.0, 1.0, 1.0),
         border_width=0,
         maintain_aspect=False,
+        actions=None,
         z_order=0,
     ):
         """Initialize the Card2D instance."""
+        # The layout depends on the number of actions before the buttons exist.
+        self._action_names = [] if actions is None else list(actions)
+        if len(set(self._action_names)) != len(self._action_names):
+            raise ValueError(f"Card actions must be unique, got {self._action_names}.")
         self._drag_offset = None
         self.image_path = image_path
         self._extension = get_extension(self.image_path)
@@ -4765,6 +7397,20 @@ class Card2D(UI):
         self.panel.add_element(self.title_box, (0, 0))
         self.panel.add_element(self.body_box, (0, 0))
 
+        self.actions = {
+            name: TexturedButton2D(
+                states={
+                    state: {"icon": name, "color": color}
+                    for state, color in CARD_ACTION_COLORS.items()
+                },
+                size=(CARD_ACTION_SIZE, CARD_ACTION_SIZE),
+                is_toggle=True,
+            )
+            for name in self._action_names
+        }
+        for button in self.actions.values():
+            self.panel.add_element(button, (0, 0))
+
         self._setup_drag_events()
         self._children.append(self.panel)
 
@@ -4818,10 +7464,9 @@ class Card2D(UI):
         size : (int, int)
             Card size (width, height) in pixels.
         """
+        self._image_size, _title_box_size, _body_box_size = self._calculate_sizes(size)
         self.card_size = size
         self.panel.resize(size)
-
-        self._image_size, _title_box_size, _body_box_size = self._calculate_sizes(size)
 
         bw = int(self.border_width)
         img_h = self._image_size[1]
@@ -4841,6 +7486,11 @@ class Card2D(UI):
         self.image.resize(self._image_size)
         self.title_box.resize(_title_box_size)
         self.body_box.resize(_body_box_size)
+
+        action_y = int(size[1]) - bw - self.padding - CARD_ACTION_SIZE
+        for i, button in enumerate(self.actions.values()):
+            action_x = bw + self.padding + i * (CARD_ACTION_SIZE + self.padding)
+            self.panel.update_element(button, (action_x, action_y))
 
     def _update_actors_position(self):
         """Update the internal position of the UI element."""
@@ -4994,6 +7644,12 @@ class Card2D(UI):
         tuple
             Tuple of (image_size, title_box_size, body_box_size) where each
             is a tuple of (width, height) in pixels.
+
+        Raises
+        ------
+        ValueError
+            If the card has actions and is too narrow for their buttons or too
+            short for the row below its texts.
         """
         _width, _height = size
         bw = int(self.border_width)
@@ -5003,7 +7659,20 @@ class Card2D(UI):
         image_size = (img_w, img_h)
 
         text_area_w = max(_width - 2 * self.padding, 1)
-        remaining_h = max(_height - img_h - 3 * self.padding, 2)
+        footer_h = CARD_ACTION_SIZE + self.padding + bw if self._action_names else 0
+        remaining_h = _height - img_h - 3 * self.padding - footer_h
+        if self._action_names:
+            actions_w = (
+                len(self._action_names) * (CARD_ACTION_SIZE + self.padding)
+                + self.padding
+                + 2 * bw
+            )
+            if _width < actions_w or remaining_h < 2:
+                raise ValueError(
+                    f"Card size {tuple(size)} is too small for its "
+                    f"{len(self._action_names)} actions."
+                )
+        remaining_h = max(remaining_h, 2)
 
         title_h = max(int(remaining_h * 0.25), 1)
         body_h = max(remaining_h - title_h - self.padding, 1)
@@ -5102,10 +7771,10 @@ class SpinBox(UI):
 
         self.textbox = TextBox2D(width=self.max_column, height=self.max_line)
         self.increment_button = TexturedButton2D(
-            states={"default": read_viz_icons(fname="circle-up.png")}
+            states={"default": read_viz_icons(fname="circle-chevron-up.png")}
         )
         self.decrement_button = TexturedButton2D(
-            states={"default": read_viz_icons(fname="circle-down.png")}
+            states={"default": read_viz_icons(fname="circle-chevron-down.png")}
         )
 
         self.panel.add_element(self.textbox, (0, 0))
@@ -5288,3 +7957,258 @@ class SpinBox(UI):
         """
         self.value = self.validate_value(self.textbox._message)
         self.on_change(self)
+
+
+class ColorPicker(UI):
+    """
+    A color picker with a hue bar and a saturation/value square.
+
+    Changing the hue re-bakes the square on the CPU (about 6 ms at
+    ``side=200``, growing with ``side**2``).
+
+    Parameters
+    ----------
+    position : (float, float), optional
+        Absolute coordinates (x, y) of the top-left corner.
+    side : int, optional
+        Side in pixels of the saturation/value square and height of the bar.
+    bar_width : int, optional
+        Width in pixels of the hue bar.
+    gap : int, optional
+        Space in pixels between the square and the bar.
+    handle_radius : int, optional
+        Outer radius in pixels of the handles, whose ring is 2 pixels thick.
+    initial_color : str, tuple, list or ndarray, optional
+        A hex string ("#FF0000"), RGB in [0, 1], or RGB in [0, 255].
+    z_order : int, optional
+        Stacking priority.
+
+    Attributes
+    ----------
+    sv_plane : ImageContainer2D
+        The saturation/value square.
+    hue_plane : ImageContainer2D
+        The hue bar.
+    sv_handle, hue_handle : Disk2D
+        Markers on the square and on the bar.
+    on_change : callable
+        Called with the picker whenever the color changes.
+    """
+
+    # Below 1 so the color picked at the bottom of the bar reads back as the
+    # same hue instead of wrapping to 0.
+    MAX_HUE = 1 - 1e-9
+
+    def __init__(
+        self,
+        *,
+        position=(0, 0),
+        side=200,
+        bar_width=20,
+        gap=10,
+        handle_radius=8,
+        initial_color=(1, 0, 0),
+        z_order=0,
+    ):
+        """Initialize the picker."""
+        self._side = int(side)
+        self._bar_width = int(bar_width)
+        self._gap = int(gap)
+        self._handle_radius = handle_radius
+        self._ramp = (np.arange(self._side) + 0.5) / self._side
+        self._hsv = np.array([0.0, 1.0, 1.0])
+        self._hsv = self._to_hsv(initial_color)
+        self.on_change = lambda picker: None
+        super().__init__(position=position, z_order=z_order)
+
+    def _setup(self):
+        """Create the planes and handles."""
+        side = self._side
+        ones = np.ones(side)
+        bar = hsv2rgb(np.stack([self._ramp, ones, ones], axis=-1))
+        self.hue_plane = ImageContainer2D(
+            bar[:, None, :].astype(np.float32), size=(self._bar_width, side)
+        )
+        self._baked_hue = self._hsv[0]
+        self.sv_plane = ImageContainer2D(
+            self._square_image(self._baked_hue), size=(side, side)
+        )
+        radius = self._handle_radius
+        self.sv_handle = Disk2D(outer_radius=radius, inner_radius=radius - 2)
+        self.hue_handle = Disk2D(outer_radius=radius, inner_radius=radius - 2)
+
+        for plane, handle, callback in (
+            (self.sv_plane, self.sv_handle, self._drag_sv),
+            (self.hue_plane, self.hue_handle, self._drag_hue),
+        ):
+            for part in (plane, handle):
+                part.on_left_mouse_button_pressed = callback
+                part.on_left_mouse_button_dragged = callback
+
+        self._children.extend(
+            [self.sv_plane, self.hue_plane, self.sv_handle, self.hue_handle]
+        )
+
+    def _get_actors(self):
+        """
+        Get the actors composing this UI component.
+
+        Returns
+        -------
+        list
+            Empty, the children hold the actors.
+        """
+        return []
+
+    def _get_size(self):
+        """
+        Get the size of the picker.
+
+        Returns
+        -------
+        ndarray
+            Width and height in pixels.
+        """
+        return np.array([self._side + self._gap + self._bar_width, self._side])
+
+    def _update_actors_position(self):
+        """Place every part of the picker, the handles above the planes."""
+        for plane in (self.sv_plane, self.hue_plane):
+            plane.z_order = self.z_order
+        for handle in (self.sv_handle, self.hue_handle):
+            handle.z_order = self.z_order + 1
+
+        origin = self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
+        self.sv_plane.set_position(origin)
+        self.hue_plane.set_position(origin + [self._side + self._gap, 0])
+        self._refresh()
+
+    @property
+    def hsv(self):
+        """
+        Get the hue, saturation and value of the color.
+
+        Returns
+        -------
+        tuple of float
+            Hue, saturation and value in [0, 1].
+        """
+        return tuple(float(c) for c in self._hsv)
+
+    @property
+    def color(self):
+        """
+        Get the color.
+
+        Returns
+        -------
+        tuple of float
+            RGB in [0, 1].
+        """
+        return tuple(float(c) for c in hsv2rgb(self._hsv))
+
+    @color.setter
+    def color(self, color):
+        """
+        Set the color and notify ``on_change``.
+
+        Parameters
+        ----------
+        color : str, tuple, list or ndarray
+            A hex string ("#FF0000"), RGB in [0, 1], or RGB in [0, 255]. The
+            hue is kept for colors that have none (black, white, grays).
+        """
+        self._hsv = self._to_hsv(color)
+        self._changed()
+
+    def _to_hsv(self, color):
+        """
+        Convert a color to HSV, keeping the current hue for black and grays.
+
+        Parameters
+        ----------
+        color : str, tuple, list or ndarray
+            A hex string, RGB in [0, 1], or RGB in [0, 255].
+
+        Returns
+        -------
+        ndarray
+            Hue, saturation and value in [0, 1].
+        """
+        rgb = normalize_colors(color)[0][:3].astype(float)
+        hsv = np.asarray(rgb2hsv(rgb), dtype=float)
+        if hsv[1] == 0 or hsv[2] == 0:
+            hsv[0] = self._hsv[0]
+        return hsv
+
+    def _square_image(self, hue):
+        """
+        Get the saturation/value square of a hue.
+
+        Parameters
+        ----------
+        hue : float
+            Hue in [0, 1].
+
+        Returns
+        -------
+        ndarray
+            Float32 RGB image of shape (side, side, 3).
+        """
+        s, v = np.meshgrid(self._ramp, self._ramp[::-1])
+        hsv = np.stack([np.full_like(s, hue), s, v], axis=-1)
+        return hsv2rgb(hsv).astype(np.float32)
+
+    def _changed(self):
+        """Refresh the picker and notify ``on_change``."""
+        self._refresh()
+        self.on_change(self)
+
+    def _refresh(self):
+        """Re-bake the square if the hue changed and move the handles."""
+        hue = self._hsv[0]
+        if hue != self._baked_hue:
+            self.sv_plane.set_img(self._square_image(hue))
+            self._baked_hue = hue
+
+        s, v = self._hsv[1:]
+        left, top = self.sv_plane.get_position()
+        self.sv_handle.set_position(
+            (left + s * self._side, top + (1 - v) * self._side),
+            x_anchor=Anchor.CENTER,
+            y_anchor=Anchor.CENTER,
+        )
+        left, top = self.hue_plane.get_position()
+        self.hue_handle.set_position(
+            (left + self._bar_width / 2, top + hue * self._side),
+            x_anchor=Anchor.CENTER,
+            y_anchor=Anchor.CENTER,
+        )
+
+    def _drag_sv(self, event):
+        """
+        Set saturation and value from a pointer event.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pointer event.
+        """
+        left, top = self.sv_plane.get_position()
+        s = (event.x - left) / self._side
+        v = 1 - (event.y - top) / self._side
+        self._hsv[1:] = np.clip([s, v], 0, 1)
+        self._changed()
+
+    def _drag_hue(self, event):
+        """
+        Set the hue from a pointer event.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The pointer event.
+        """
+        top = self.hue_plane.get_position()[1]
+        self._hsv[0] = np.clip((event.y - top) / self._side, 0, self.MAX_HUE)
+        self._changed()

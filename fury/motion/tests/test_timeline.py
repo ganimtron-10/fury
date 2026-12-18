@@ -29,6 +29,70 @@ def test_timeline_playback_panel():
     assert tl.playback_panel.on_pause.__func__ is tl.pause.__func__
 
 
+def assert_panel_state(tl, playing):
+    """
+    Assert the timeline, the panel and its button agree on the play state.
+
+    Parameters
+    ----------
+    tl : Timeline
+        Timeline with a playback panel.
+    playing : bool
+        Expected play state.
+    """
+    assert tl.playing is playing
+    assert tl.playback_panel.playing is playing
+    assert tl.playback_panel._play_pause_btn.toggled is playing
+
+
+def test_timeline_playback_panel_sync():
+    """Programmatic playback commands keep the panel and its button in sync."""
+    tl = Timeline(playback_panel=True, length=10)
+    assert_panel_state(tl, False)
+
+    tl.play()
+    assert_panel_state(tl, True)
+
+    # The first click after programmatic playback pauses.
+    tl.playback_panel._play_pause_btn.do_click()
+    assert_panel_state(tl, False)
+
+    tl.playback_panel._play_pause_btn.do_click()
+    assert_panel_state(tl, True)
+
+    tl.pause()
+    assert_panel_state(tl, False)
+
+    tl.restart()
+    assert_panel_state(tl, True)
+
+    tl.stop()
+    assert_panel_state(tl, False)
+    npt.assert_almost_equal(tl.playback_panel.current_time, 0)
+
+
+def test_timeline_playback_panel_stop_button_after_play():
+    """The panel stop button stops a timeline that was started programmatically."""
+    tl = Timeline(playback_panel=True, length=10)
+    tl.play()
+
+    tl.playback_panel._stop_btn.do_click()
+
+    assert_panel_state(tl, False)
+    assert tl.stopped is True
+
+
+def test_timeline_playback_panel_pauses_at_end_without_loop():
+    """A non-looping timeline that reaches its end leaves the panel paused."""
+    tl = Timeline(playback_panel=True, length=0.05, loop=False)
+    tl.play()
+
+    time.sleep(0.1)
+    tl.update()
+
+    assert_panel_state(tl, False)
+
+
 def test_timeline_add_animation():
     tl = Timeline()
     anim = Animation()
@@ -41,6 +105,147 @@ def test_timeline_add_animation():
     assert tl.animations == [anim]
     assert anim.timeline is tl
     assert tl.duration == 5
+
+
+def test_timeline_add_pre_keyframed_child_to_attached_parent():
+    parent = Animation()
+    timeline = Timeline(animations=parent)
+
+    child = Animation()
+    child.set_position(0, [0, 0, 0])
+    child.set_position(5, [1, 1, 1])
+
+    parent.add_child_animation(child)
+
+    assert child.timeline is timeline
+    assert child.duration == 5
+    assert parent.duration == 5
+    assert timeline.duration == 5
+
+
+def test_timeline_updates_duration_for_later_child_keyframes():
+    parent = Animation()
+    timeline = Timeline(animations=parent)
+
+    child = Animation()
+    parent.add_child_animation(child)
+
+    assert child.timeline is timeline
+
+    child.set_position(0, [0, 0, 0])
+    child.set_position(5, [1, 1, 1])
+
+    assert child.duration == 5
+    assert parent.duration == 5
+    assert timeline.duration == 5
+
+
+def test_timeline_add_child_animations_as_batch():
+    parent = Animation()
+    timeline = Timeline(animations=parent, length=12)
+    children = [Animation(), Animation()]
+    children[0].set_position(0, [0, 0, 0])
+    children[0].set_position(3, [1, 1, 1])
+    children[1].set_position(0, [0, 0, 0])
+    children[1].set_position(5, [1, 1, 1])
+
+    parent.add_child_animation(children)
+
+    assert parent.child_animations == children
+    assert all(child.timeline is timeline for child in children)
+    assert [child.duration for child in children] == [3, 5]
+    assert parent.duration == 5
+    assert timeline.duration == 12
+
+
+def test_timeline_add_nested_child_animation_lists():
+    parent = Animation()
+    timeline = Timeline(animations=parent)
+    c1, c2, c3 = Animation(), Animation(), Animation()
+    c1.set_position(0, [0, 0, 0])
+    c1.set_position(3, [1, 1, 1])
+    c2.set_position(0, [0, 0, 0])
+    c2.set_position(5, [1, 1, 1])
+    c3.set_position(0, [0, 0, 0])
+    c3.set_position(2, [1, 1, 1])
+
+    parent.add_child_animation([[c1, [c2]], c3])
+
+    assert parent.child_animations == [c1, c2, c3]
+    assert all(child.timeline is timeline for child in [c1, c2, c3])
+    assert [child.duration for child in [c1, c2, c3]] == [3, 5, 2]
+    assert parent.duration == 5
+    assert timeline.duration == 5
+
+
+def test_grandchild_added_after_parent_timeline_updates_duration():
+    root = Animation()
+    timeline = Timeline(animations=root)
+    mid = Animation()
+    root.add_child_animation(mid)
+
+    grandchild = Animation()
+    mid.add_child_animation(grandchild)
+    grandchild.set_position(0, [0, 0, 0])
+    grandchild.set_position(8, [1, 1, 1])
+
+    assert mid.timeline is timeline
+    assert grandchild.timeline is timeline
+    assert grandchild.duration == 8
+    assert mid.duration == 8
+    assert root.duration == 8
+    assert timeline.duration == 8
+
+
+def test_remove_animations_detaches_child_and_updates_timeline():
+    parent = Animation()
+    timeline = Timeline(animations=parent)
+
+    child = Animation()
+    child.set_position(0, [0, 0, 0])
+    child.set_position(5, [1, 1, 1])
+    parent.add_child_animation(child)
+
+    assert parent.duration == 5
+    assert timeline.duration == 5
+
+    parent.remove_animations()
+
+    assert parent.child_animations == []
+    assert child.parent_animation is None
+    assert child.timeline is None
+    assert parent.duration == 0
+    assert timeline.duration == 0
+
+    child.set_position(10, [2, 2, 2])
+
+    assert child.duration == 10
+    assert parent.duration == 0
+    assert timeline.duration == 0
+
+
+def test_remove_animations_preserves_grandchild_parent_relationship():
+    parent = Animation()
+    timeline = Timeline(animations=parent)
+    child = Animation()
+    grandchild = Animation()
+    grandchild.set_position(0, [0, 0, 0])
+    grandchild.set_position(7, [1, 1, 1])
+    child.add_child_animation(grandchild)
+    parent.add_child_animation(child)
+
+    assert parent.duration == 7
+    assert timeline.duration == 7
+
+    parent.remove_animations()
+
+    assert parent.child_animations == []
+    assert child.parent_animation is None
+    assert child.timeline is None
+    assert grandchild.parent_animation is child
+    assert grandchild.timeline is None
+    assert parent.duration == 0
+    assert timeline.duration == 0
 
 
 def test_timeline_with_animations_param():
@@ -92,6 +297,7 @@ def test_timeline_playback():
     tl = Timeline(length=10)
 
     assert tl.stopped is True
+    assert tl.paused is False
     assert tl.playing is False
 
     tl.play()
@@ -104,7 +310,33 @@ def test_timeline_playback():
 
     tl.stop()
     assert tl.stopped is True
+    assert tl.paused is False
     npt.assert_almost_equal(tl.current_timestamp, 0)
+
+    tl.seek(5)
+    assert tl.paused is True
+
+
+def test_timeline_pause_at_zero():
+    tl = Timeline(length=10)
+
+    tl.pause()
+    assert tl.current_timestamp == 0
+    assert tl.paused is True
+    assert tl.stopped is False
+    assert tl.playing is False
+
+    tl.seek(5)
+    tl.seek(0)
+    assert tl.paused is True
+    assert tl.stopped is False
+
+    tl.play()
+    assert tl.playing is True
+    assert tl.paused is False
+    tl.stop()
+    assert tl.stopped is True
+    assert tl.paused is False
 
 
 def test_timeline_play_updates_time():
@@ -257,3 +489,18 @@ def test_timeline_restart_resets_actor(loop, speed, state):
         compare_frame(
             [-2 + 0.4 * after_update, 0, 0], 0.4 * (after_update - before_update)
         )
+
+
+def test_seek_while_playing_and_end():
+    tl = Timeline(length=10, loop=False)
+    tl.play()
+    tl.seek(5)
+    assert tl.playing
+    assert 5 <= tl.current_timestamp < 6
+    tl.seek(10)
+    tl.update()
+    assert tl.paused
+    assert not tl.playing
+    tl.play()
+    assert tl.playing
+    assert tl.current_timestamp < 1

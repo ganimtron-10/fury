@@ -19,7 +19,7 @@ from fury.lib import (
     MeshStandardMaterial,
     TextureMap,
 )
-from fury.material import DEFAULT_PBR_ROUGHNESS
+from fury.material import DEFAULT_PBR_ROUGHNESS, PBRMaterial
 from fury.utils import generate_planar_uvs
 
 
@@ -214,8 +214,6 @@ def test_contour_from_volume_invalid_color():
 # surface(): colors
 # --------------------------------------------------------------------------
 
-# Four vertices, not three: with exactly three, surface misreads a single RGB
-# colour as per-vertex data (see test_surface_single_color_with_three_vertices).
 QUAD_VERTICES = np.array(
     [[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], dtype=np.float32
 )
@@ -288,7 +286,7 @@ def test_surface_single_color_opacity_multiplies_alpha():
         ("phong", MeshPhongMaterial),
         ("basic", MeshBasicMaterial),
         ("standard", MeshStandardMaterial),
-        ("physical", MeshPhysicalMaterial),
+        ("physical", PBRMaterial),
     ],
 )
 def test_surface_material_selection(name, expected):
@@ -413,12 +411,6 @@ def test_surface_single_rgba_color_keeps_alpha():
     assert surf.material.color[3] == pytest.approx(0.5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="surface() re-tests colors.shape[0] == vertices.shape[0] after "
-    "normalising a single colour to an array, so a 3-vertex mesh misreads an "
-    "RGB colour as per-vertex data.",
-)
 def test_surface_single_color_with_three_vertices():
     vertices = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
     faces = np.array([[0, 1, 2]], dtype=np.int32)
@@ -491,6 +483,71 @@ def test_contour_from_volume_supports_pbr(mesh_material):
     for child in contours.children:
         assert type(child.material) is PBR_MATERIAL_TYPES[mesh_material]
         assert child.material.metalness == pytest.approx(1.0)
+
+
+def _slab_roi():
+    """
+    Build a thin slab ROI used by the smoothing tests.
+
+    Returns
+    -------
+    ndarray, shape (12, 20, 12)
+        Volume with a 3x14x5 block of ones.
+    """
+    roi = np.zeros((12, 20, 12), dtype=np.uint8)
+    roi[5:8, 3:17, 4:9] = 1
+    return roi
+
+
+def test_contour_from_volume_smoothing_rounds_corners_without_shrinking():
+    """Smoothing rounds the corners while the mesh keeps its overall extent."""
+    roi = _slab_roi()
+    blocky_group = contour_from_volume(roi)
+    smooth_group = contour_from_volume(roi, iterations=20)
+    blocky = np.vstack([c.geometry.positions.data for c in blocky_group.children])
+    smooth = np.vstack([c.geometry.positions.data for c in smooth_group.children])
+
+    assert not np.allclose(blocky, smooth)
+    np.testing.assert_array_less(smooth.min(axis=0), blocky.min(axis=0) + 1.5)
+    np.testing.assert_array_less(blocky.max(axis=0) - 1.5, smooth.max(axis=0))
+    np.testing.assert_allclose(smooth.mean(axis=0), blocky.mean(axis=0), atol=0.2)
+
+
+def test_contour_from_volume_smoothing_keeps_one_actor_per_object():
+    """Smoothing does not merge or split the disjoint contour objects."""
+    roi = _slab_roi()
+    roi[0:2, 0:2, 0:2] = 1
+
+    contours = contour_from_volume(roi, iterations=20)
+
+    assert len(contours.children) == 2
+
+
+@pytest.mark.parametrize(
+    "iterations, material_params, flat",
+    [
+        (0, None, True),
+        (20, None, False),
+        (20, {"flat_shading": True}, True),
+    ],
+    ids=["blocky", "smoothed", "user-override"],
+)
+def test_contour_from_volume_smoothing_sets_shading(iterations, material_params, flat):
+    """Smoothing switches to smooth shading unless the user says otherwise."""
+    contours = contour_from_volume(
+        _slab_roi(),
+        iterations=iterations,
+        material_params=material_params,
+    )
+
+    assert contours.children[0].material.flat_shading is flat
+
+
+@pytest.mark.parametrize("iterations", [-1, 1.5, True])
+def test_contour_from_volume_rejects_invalid_iterations(iterations):
+    """Only non-negative integers are valid smoothing pass counts."""
+    with pytest.raises(ValueError, match="iterations must be a non-negative integer"):
+        contour_from_volume(_slab_roi(), iterations=iterations)
 
 
 def test_texture_on_sphere_uv_and_tangent_frame():

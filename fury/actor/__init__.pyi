@@ -2,6 +2,8 @@
 
 __all__ = [
     "actor_from_primitive",
+    "manifest_pbr",
+    "pbr_group",
     "line",
     "sphere",
     "ellipsoid",
@@ -28,6 +30,7 @@ __all__ = [
     "star",
     "text",
     "triangle",
+    "scalar_bar",
     "billboard",
     "billboard_sphere",
     "Billboard",
@@ -68,6 +71,7 @@ __all__ = [
     "contour_from_volume",
     "contour_from_roi",
     "contour_from_label",
+    "taubin_smooth",
     "read_buffer",
     "create_axes_helper",
 ]
@@ -99,6 +103,8 @@ from .core import (
     create_point,
     create_text,
     line,
+    manifest_pbr,
+    pbr_group,
 )
 from .curved import cone, cylinder, ellipsoid, sphere, streamlines, streamtube
 from .planar import (
@@ -108,6 +114,7 @@ from .planar import (
     marker,
     point,
     ring,
+    scalar_bar,
     square,
     star,
     text,
@@ -143,4 +150,5 @@ from .utils import (
     set_group_visibility,
     set_opacity,
     show_slices,
+    taubin_smooth,
 )

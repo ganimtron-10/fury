@@ -12,13 +12,17 @@ from functools import reduce
 import logging
 import os
 import sys
+import time
 
 from PIL.Image import fromarray as image_from_array
+import glfw
 import numpy as np
 from scipy import ndimage
 
 from fury.actor import Group
-from fury.actor.core import create_axes_helper
+from fury.actor.core import create_axes_helper, create_line
+from fury.colormap import normalize_colors
+from fury.decorators import warn_on_args_to_kwargs
 from fury.io import load_image
 from fury.lib import (
     AmbientLight,
@@ -29,8 +33,11 @@ from fury.lib import (
     Controller,
     DirectionalLight,
     EventType,
+    Geometry,
     GfxGroup,
+    GlfwCanvas,
     JupyterCanvas,
+    LineMaterial,
     MeshStandardMaterial,
     OffscreenCanvas,
     PerspectiveCamera,
@@ -53,7 +60,9 @@ from fury.lib import (
 )
 from fury.motion import Animation, CameraAnimation, Timeline
 from fury.optpkg import optional_package
-from fury.ui import UI, UIContext
+from fury.ui import UI, Icon2D, Loader2D, UIContext
+from fury.ui.context import UIContextState
+from fury.ui.helpers import Anchor
 
 cv2, have_cv2, _ = optional_package(
     "cv2",
@@ -435,27 +444,51 @@ def create_screen(
         controller = TrackballController(camera, register_events=vp)
 
     screen = Screen(vp, scene, camera, controller)
-    update_camera(camera, screen.size, scene)
+    update_camera(camera, size=screen.size, target=scene)
     return screen
 
 
-def update_camera(camera, size, target):
+@warn_on_args_to_kwargs(until_version="2.4.0")
+def update_camera(camera, *, size=None, target=None, view_dir=None, view_up=None):
     """
     Update the camera's view to encompass the target object or scene.
 
     If the target is a non-empty scene or another object, the camera adjusts
-    to show it. If the target is an empty scene, the camera's aspect ratio
-    is updated based on the provided size.
+    to show it.  If the target is an empty scene, the camera's aspect ratio
+    is updated based on the provided size.  At least one of *size* or
+    *target* must be given.
+
+    When *view_dir* or *view_up* are given they are forwarded to
+    ``camera.show_object`` so the caller can control the camera orientation
+    (see :func:`pygfx.PerspectiveCamera.show_object`).
 
     Parameters
     ----------
     camera : Camera
         The PyGfx camera object to update.
-    size : tuple
+    size : tuple, optional
         The size (width, height) of the viewport, used if the target is empty.
-    target : Object or Scene
-        The PyGfx object or scene the camera should focus on.
+    target : Object or Scene, optional
+        The PyGfx object or scene the camera should focus on.  Framing the
+        target takes precedence over *size* when both are given.
+    view_dir : array-like of float, optional
+        The direction from which the camera looks at the target as an
+        ``(x, y, z)`` sequence.  For example ``(0, 0, -1)`` looks along the
+        negative-Z axis (front view).  When *None* the current camera
+        direction is kept.
+    view_up : array-like of float, optional
+        The reference up direction as an ``(x, y, z)`` sequence.  For example
+        ``(0, 1, 0)`` treats the positive-Y axis as up.  When *None* the
+        current reference up is kept.
+
+    Raises
+    ------
+    ValueError
+        If neither *size* nor *target* is given.
     """
+    if size is None and target is None:
+        raise ValueError("update_camera needs either size or target, got neither")
+
     if isinstance(target, Scene):
         target = target.main_scene
 
@@ -463,37 +496,16 @@ def update_camera(camera, size, target):
         not isinstance(target, GfxScene) and target is not None  # type: ignore [misc]
     )
 
-    if has_object and target.get_world_bounding_sphere() is not None:
-        camera.show_object(target)
-    elif size is not None:
-        camera.width = size[0]
-        camera.height = size[1]
+    bounding_sphere = target.get_world_bounding_sphere() if has_object else None
 
-
-def _get_scene_center(camera, scene):
-    """
-    Center of scene using the bounding box.
-
-    Parameters
-    ----------
-    camera : Camera
-        The camera object looking at the scene.
-    scene : Scene
-        Scene used for calculating the center.
-        If the scene is empty, the center is calculated based on the camera position and
-        forward direction.
-
-    Returns
-    -------
-    ndarray
-        The center of the scene as a 3D numpy array.
-    """
-    bbox = scene.main_scene.get_world_bounding_box()
-    if bbox is not None and np.isfinite(bbox).all():
-        return np.asarray(0.5 * (bbox[0] + bbox[1]), dtype=np.float32)
-
-    camera_pos = np.asarray(camera.world.position, dtype=np.float32)
-    return camera_pos + np.asarray(camera.world.forward, dtype=np.float32)
+    if bounding_sphere is not None:
+        camera.show_object(bounding_sphere, view_dir=view_dir, up=view_up)
+    else:
+        if size is not None:
+            camera.width = size[0]
+            camera.height = size[1]
+        if view_up is not None:
+            camera.world.reference_up = view_up
 
 
 def _reference_up_for_axis(axis_dir):
@@ -520,12 +532,33 @@ def _reference_up_for_axis(axis_dir):
     return np.array([0.0, 1.0, 0.0], dtype=np.float32)
 
 
-def set_camera_from_axis(screen, axis_direction):
+def _is_viewing_from(camera, axis_direction):
+    """
+    Check whether the camera already looks at the scene from an axis direction.
+
+    Parameters
+    ----------
+    camera : Camera
+        The PyGfx camera to check.
+    axis_direction : ndarray
+        Unit vector of the axis direction.
+
+    Returns
+    -------
+    bool
+        True if the camera looks along the negative of *axis_direction*.
+    """
+    return float(np.dot(-camera.world.forward, axis_direction)) > 0.995
+
+
+def set_camera_from_axis(screen, axis_direction, *, view_up=None, flip_on_repeat=True):
     """
     Set camera based on the axis direction proposed.
 
-    This method will preserves the distance it actually had from the center of the
-    scene. It will only move the camera to the new angle based on the direction.
+    The camera looks at the scene from the given direction and frames it. An empty
+    scene has nothing to frame, so the camera turns around the point one unit in
+    front of it and ends one unit from that point on the *axis_direction* side,
+    facing it.
 
     Parameters
     ----------
@@ -533,31 +566,35 @@ def set_camera_from_axis(screen, axis_direction):
         Screen in which the camera needs to be updated.
     axis_direction : tuple or ndarray
         The axis direction to set the camera to from the center of the scene.
+    view_up : tuple or ndarray, optional
+        The up direction of the camera after the snap. If None, the up direction
+        is chosen from the axis direction: +Y, except -Z for a +Y view and +Z for a
+        -Y view.
+    flip_on_repeat : bool, optional
+        If True and the camera already looks from *axis_direction*, the camera
+        moves to the opposite side instead.
     """
     camera = screen.camera
-    target = _get_scene_center(camera, screen.scene)
     axis_direction = np.array(axis_direction, dtype=np.float32, copy=True)
     axis_direction /= np.linalg.norm(axis_direction)
 
-    camera_pos = np.asarray(camera.world.position, dtype=np.float32)
-    camera_forward = np.asarray(camera.world.forward, dtype=np.float32)
-    distance = float(np.abs(np.dot(target - camera_pos, camera_forward)))
-    if not np.isfinite(distance) or distance < 1e-6:
-        distance = float(max(getattr(camera, "depth", 1.0), 1.0))
+    if flip_on_repeat and _is_viewing_from(camera, axis_direction):
+        axis_direction *= -1.0
 
-    current_view_axis = camera_pos - target
-    current_view_axis_norm = float(np.linalg.norm(current_view_axis))
+    if view_up is None:
+        view_up = _reference_up_for_axis(axis_direction)
 
-    if current_view_axis_norm > 1e-6:
-        current_view_axis /= current_view_axis_norm
-        if float(np.dot(current_view_axis, axis_direction)) > 0.995:
-            axis_direction *= -1.0
+    update_camera(
+        camera,
+        target=screen.scene,
+        view_dir=-axis_direction,
+        view_up=view_up,
+    )
 
-    new_pos = target + axis_direction * distance
-    camera.world.reference_up = _reference_up_for_axis(axis_direction)
-    camera.world.position = new_pos
-    camera.look_at(target)
-    update_camera(camera, None, screen.scene)
+    if not np.allclose(camera.world.forward, -axis_direction, atol=1e-5):
+        target = camera.world.position + camera.world.forward
+        camera.world.position = target + axis_direction
+        camera.look_at(target)
 
 
 def update_viewports(screens, screen_bbs):
@@ -573,10 +610,10 @@ def update_viewports(screens, screen_bbs):
     """
     for screen, screen_bb in zip(screens, screen_bbs, strict=False):
         screen.bounding_box = screen_bb
-        update_camera(screen.camera, screen.size, screen.scene)
+        update_camera(screen.camera, size=screen.size, target=screen.scene)
 
 
-def render_screens(renderer, screens, *, stats=None, is_dirty=False):
+def render_screens(renderer, screens, *, stats=None, is_dirty=False, overlay=None):
     """
     Render multiple screens within a single renderer update cycle.
 
@@ -590,6 +627,8 @@ def render_screens(renderer, screens, *, stats=None, is_dirty=False):
         Stats helper to display FPS overlay.
     is_dirty : bool, optional
         If True, triggers layout recalculations for UI elements.
+    overlay : Scene, optional
+        Full-canvas UI scene drawn above the screens and FPS stats.
     """
     if stats is not None:
         stats.start()
@@ -609,6 +648,9 @@ def render_screens(renderer, screens, *, stats=None, is_dirty=False):
     if stats is not None:
         stats.stop()
         stats.render(flush=False)
+
+    if overlay is not None:
+        renderer.render(overlay.ui_scene, overlay.ui_camera, flush=False)
 
     renderer.flush()
 
@@ -685,6 +727,30 @@ def calculate_screen_sizes(screens, size):
     return screen_bbs
 
 
+def _set_pointer_hidden(canvas, hidden):
+    """
+    Hide or show the OS mouse pointer over a canvas.
+
+    GLFW's "none" cursor is an all-transparent image that Windows draws as a
+    black square, so GLFW windows use the hidden-cursor input mode instead.
+
+    Parameters
+    ----------
+    canvas : BaseRenderCanvas
+        Canvas whose pointer is hidden or shown.
+    hidden : bool
+        True to hide the pointer.
+    """
+    if canvas.get_closed():
+        return
+    # rendercanvas has no public GLFW window handle; fall back to its own cursor.
+    if isinstance(canvas, GlfwCanvas) and hasattr(canvas, "_window"):
+        mode = glfw.CURSOR_HIDDEN if hidden else glfw.CURSOR_NORMAL
+        glfw.set_input_mode(canvas._window, glfw.CURSOR, mode)
+    else:
+        canvas.set_cursor("none" if hidden else "default")
+
+
 class ShowManager:
     """
     Show manager for the rendering window.
@@ -733,6 +799,8 @@ class ShowManager:
         A function that updates the ImGui UI elements each frame.
     """
 
+    _STROKE_INITIAL_CAPACITY = 64
+
     def __init__(
         self,
         *,
@@ -774,6 +842,18 @@ class ShowManager:
         self._window_type = self._setup_window(window_type)
         self._is_dragging = False
         self._drag_target = None
+        self._drawing = False
+        self._pencil = None
+        self._pencil_scene = None
+        self._strokes = []
+        self._stroke_color = (1.0, 0.0, 0.0)
+        self._stroke_thickness = 2.0
+        self._stroke_screen = None
+        self._stroke_plane_point = None
+        self._stroke_points = None
+        self._stroke_size = 0
+        self._stroke_actor = None
+        self._ui_state = UIContextState()
 
         if renderer is None:
             renderer = Renderer(self.window)
@@ -796,6 +876,12 @@ class ShowManager:
             EventType.KEY_DOWN,
             EventType.KEY_UP,
         )
+        self.renderer.add_event_handler(
+            self._handle_drawing,
+            EventType.POINTER_DOWN,
+            EventType.POINTER_UP,
+            EventType.POINTER_MOVE,
+        )
 
         self._total_screens = 0
         self._screen_config = screen_config
@@ -808,13 +894,209 @@ class ShowManager:
         self._stats = None
         self._stats_initialized = False
 
+        self._loader = None
+        self._loader_scene = None
+        self._loader_callback_name = None
+        self._loader_generation = 0
+        self._loader_last_time = None
+        self._loader_controller_states = None
+        self._pointer_resync_pending = False
+        self.window.add_event_handler(
+            self._handle_canvas_event,
+            "pointer_down",
+            "pointer_up",
+            "pointer_move",
+            "pointer_enter",
+            "pointer_leave",
+            "double_click",
+            "wheel",
+            "key_down",
+            "key_up",
+            "char",
+            "close",
+            order=-100,
+        )
+        # After modal blocking (-100) and ImGui capture (-99), before pygfx (0).
+        self.window.add_event_handler(
+            self._resync_pointer_target, "pointer_move", "pointer_down", order=-1
+        )
         self._imgui = None
         if imgui:
             self.enable_imgui(imgui_draw_function=imgui_draw_function)
 
-        self.enable_events = enable_events
+        self.set_enable_events(enable_events)
         self._on_resize = lambda _size: None
         self._resize(self._size)
+
+    def show_loader(self, *, message=None):
+        """
+        Show one modal loader over the entire canvas.
+
+        Parameters
+        ----------
+        message : str or None
+            Text beneath the spinner. None clears any previous message.
+
+        Raises
+        ------
+        TypeError
+            If `message` is not a string or None.
+        RuntimeError
+            If the canvas is closed.
+
+        Notes
+        -----
+        The loader spins only while the event loop runs, so application work
+        must yield to it. Mouse and keyboard input is ignored until
+        :meth:`hide_loader` is called. Calling this again only changes the
+        message. ImGui output is hidden while the loader is visible.
+        """
+        if self.window.get_closed():
+            raise RuntimeError("cannot show loader on a closed canvas")
+        size = self._get_canvas_size() or tuple(max(1, value) for value in self.size)
+        UIContext.activate(self._ui_state)
+        UIContext.canvas_size = size
+        if self._loader is None:
+            self._loader = Loader2D(size=size, message=message)
+            self._loader_scene = Scene()
+            self._loader_scene.add(self._loader)
+        else:
+            self._loader.message = message
+        if self._loader_callback_name is not None:
+            self.render()
+            return
+
+        self._loader_generation += 1
+        name = f"_fury_loader_{id(self)}_{self._loader_generation}"
+        while name in self.callbacks:
+            self._loader_generation += 1
+            name = f"_fury_loader_{id(self)}_{self._loader_generation}"
+        self._loader_callback_name = name
+        if self._is_dragging:
+            # The blocked pointer-up cannot re-enable controllers after the loader.
+            self._toggle_screen_controllers(disable=False)
+        self._loader_controller_states = [
+            (screen.controller, screen.controller.enabled) for screen in self.screens
+        ]
+        for controller, _ in self._loader_controller_states:
+            controller.enabled = False
+        try:
+            self._reset_interaction_state()
+            self._loader_last_time = time.perf_counter()
+            self.register_callback(
+                self._update_loader, time=1 / 60, repeat=True, name=name
+            )
+        except Exception:
+            self._stop_loader(redraw=False)
+            raise
+        self._loader.set_visibility(True)
+        self.render()
+
+    def hide_loader(self):
+        """Hide the loader and restore the saved controller states."""
+        self._stop_loader(redraw=True)
+
+    def _get_canvas_size(self):
+        """
+        Return the renderer's logical size once the canvas has an area.
+
+        Returns
+        -------
+        tuple or None
+            Width and height in logical pixels, or None for an empty canvas.
+        """
+        size = self.renderer.logical_size
+        return size if all(value > 0 for value in size) else None
+
+    def _stop_loader(self, *, redraw=False):
+        """
+        Stop loader animation and restore the saved controller states.
+
+        Parameters
+        ----------
+        redraw : bool, optional
+            Request a frame after cleanup if the canvas is still open.
+        """
+        name = self._loader_callback_name
+        if name is None:
+            return
+        self._loader_callback_name = None
+        self.cancel_callback(name)
+        self._loader.set_visibility(False)
+        for controller, enabled in self._loader_controller_states:
+            controller.enabled = enabled
+        self._loader_controller_states = None
+        self._loader_last_time = None
+        if redraw and not self.window.get_closed():
+            self.render()
+
+    def _update_loader(self):
+        """Advance the active loader using elapsed time and request a frame."""
+        if self._loader_callback_name is None:
+            return
+        if self.window.get_closed():
+            self._stop_loader(redraw=False)
+            return
+        now = time.perf_counter()
+        self._loader.advance(now - self._loader_last_time)
+        self._loader_last_time = now
+        self.render()
+
+    def _reset_interaction_state(self):
+        """Release held input and mark the pointer target stale; keep focus."""
+        UIContext.activate(self._ui_state)
+        self._repeat_key_event = None
+        self._is_dragging = False
+        self._drag_target = None
+        self._stroke_screen = None
+        self._stroke_actor = None
+        self._hide_pencil()
+        self._pointer_resync_pending = True
+        for screen in self.screens:
+            pending = list(screen.scene.ui_elements)
+            while pending:
+                element = pending.pop()
+                element.reset_interaction_state()
+                pending.extend(element._children)
+        if self._imgui is not None:
+            io = self._imgui.backend.io
+            io.clear_events_queue()
+            io.clear_input_keys()
+            io.clear_input_mouse()
+
+    def _handle_canvas_event(self, event):
+        """
+        Block disabled or modal canvas input and clean up the loader on close.
+
+        Parameters
+        ----------
+        event : dict
+            Raw input or close event supplied by the canvas.
+        """
+        if event["event_type"] == "close":
+            # A closing (possibly garbage-collected) window must not become active.
+            self._stop_loader(redraw=False)
+            return
+        UIContext.activate(self._ui_state)
+        if not self.enable_events or self._loader_callback_name is not None:
+            event["stop_propagation"] = True
+
+    def _resync_pointer_target(self, event):
+        """
+        Re-pick the pointer target before the first accepted press after a reset.
+
+        Parameters
+        ----------
+        event : dict
+            Accepted pointer move or press supplied by the canvas.
+        """
+        if not self._pointer_resync_pending:
+            return
+        self._pointer_resync_pending = False
+        if event["event_type"] == "pointer_down":
+            self.renderer.convert_event(
+                {**event, "event_type": "pointer_move", "button": 0, "buttons": ()}
+            )
 
     def _handle_drag(self, event):
         """
@@ -844,7 +1126,7 @@ class ShowManager:
             If True, deactivates the screen controllers; if False, enables them.
         """
         for screen in self.screens:
-            screen.controller.enabled = not disable
+            screen.controller.enabled = not (disable or self._drawing)
 
     def _register_drag(self, event):
         """
@@ -855,6 +1137,8 @@ class ShowManager:
         event : PointerEvent
             The PyGfx pointer event object.
         """
+        if not self.enable_events or self._loader_callback_name is not None:
+            return
         if event.type == EventType.POINTER_DOWN:
             self._is_dragging = True
             self._drag_target = event.target
@@ -879,11 +1163,17 @@ class ShowManager:
         event : KeyboardEvent
             The PyGfx keyboard event object.
         """
-        if not UIContext.active_ui:
+        if (
+            not self.enable_events
+            or self._loader_callback_name is not None
+            or not UIContext.active_ui
+        ):
             return
 
         if event.type == EventType.KEY_DOWN:
             UIContext.active_ui.on_key_press(event)
+            if not self.enable_events or self._loader_callback_name is not None:
+                return
 
             self._repeat_key_event = event
             call_later(0.6, self._do_key_repeat, event)
@@ -905,6 +1195,8 @@ class ShowManager:
         """
         if getattr(self, "_repeat_key_event", None) is not target_event:
             return
+
+        UIContext.activate(self._ui_state)
 
         if not UIContext.active_ui:
             self._repeat_key_event = None
@@ -1036,6 +1328,7 @@ class ShowManager:
         size : tuple
             The size (width, height) of the window in pixels.
         """
+        UIContext.activate(self._ui_state)
         self._on_resize(size)
         UIContext.canvas_size = size
         update_viewports(
@@ -1065,11 +1358,27 @@ class ShowManager:
         if name not in self._callbacks:
             return
 
+        UIContext.activate(self._ui_state)
+
         if self._is_qt:
             qcall_later(time, self._on_repeat_callback, *args)
         else:
             call_later(time, self._on_repeat_callback, *args)
         func(*args[3:])
+
+    def _run_callback(self, func, *args):
+        """
+        Run a one-shot callback with this manager's UI state active.
+
+        Parameters
+        ----------
+        func : callable
+            The function to be called.
+        *args : tuple
+            Arguments to pass to the function.
+        """
+        UIContext.activate(self._ui_state)
+        func(*args)
 
     def register_callback(self, func, time, repeat, name, *args):
         """
@@ -1106,9 +1415,9 @@ class ShowManager:
                 call_later(time, self._on_repeat_callback, *args)
         else:
             if self._is_qt:
-                qcall_later(time, func, *args)
+                qcall_later(time, self._run_callback, func, *args)
             else:
-                call_later(time, func, *args)
+                call_later(time, self._run_callback, func, *args)
 
     def cancel_callback(self, name):
         """
@@ -1305,7 +1614,11 @@ class ShowManager:
         writer = None
         timeline_state = None
         if isinstance(animation, Timeline):
-            timeline_state = (animation.playing, animation.current_timestamp)
+            timeline_state = (
+                animation.playing,
+                animation.stopped,
+                animation.current_timestamp,
+            )
             if animation.playing:
                 animation.pause()
         try:
@@ -1334,10 +1647,12 @@ class ShowManager:
             for camera_animation, camera in camera_changes:
                 camera_animation.camera = camera
             if timeline_state is not None:
-                was_playing, current_timestamp = timeline_state
+                was_playing, was_stopped, current_timestamp = timeline_state
                 animation.seek(current_timestamp)
                 if was_playing:
                     animation.play()
+                elif was_stopped:
+                    animation.stop()
             show_m.window.close()
 
         return frames
@@ -1392,9 +1707,16 @@ class ShowManager:
         position=None,
         labels=None,
         click_callback=None,
+        view_ups=None,
+        flip_on_repeat=True,
     ):
         """
         Add an axes helper to the first screen for orientation reference.
+
+        Clicking an axis disk or label moves the camera to look at the scene from
+        that axis. *view_ups* and *flip_on_repeat* control how the camera is
+        oriented after the click, so other conventions (for example anatomical
+        views) can reuse the same gizmo.
 
         Parameters
         ----------
@@ -1418,6 +1740,26 @@ class ShowManager:
             A function to be called when an axis disk or label is clicked. The function
             should accept a single argument, which will be the axis direction vector
             corresponding to the clicked axis.
+        view_ups : list of array-like, optional
+            The up direction of the camera after clicking each axis, as six
+            ``(x, y, z)`` entries in the same order as *labels*. If None, +Y is up,
+            except -Z for the +Y axis and +Z for the -Y axis. An up direction cannot
+            be parallel to its axis.
+        flip_on_repeat : bool, optional
+            If True, clicking the axis the camera already looks from moves the
+            camera to the opposite side.
+
+        Returns
+        -------
+        Group
+            The gizmo. Its ``endpoints`` attribute maps each label to its clickable
+            disk.
+
+        Raises
+        ------
+        ValueError
+            If *view_ups* does not have one entry per axis, or an entry is zero or
+            parallel to its axis.
         """
         if screen is None:
             logging.warning("Screen index is None. Defaulting to screen 0.")
@@ -1450,14 +1792,7 @@ class ShowManager:
         if labels is None:
             labels = ["-X", "+X", "-Y", "+Y", "-Z", "+Z"]
 
-        if click_callback is not None and callable(click_callback):
-            self._axes_helper_click_callback = click_callback
-        else:
-            self._axes_helper_click_callback = lambda _axis_dir: None
-
         axes_helper_actors = create_axes_helper(labels=labels, thickness=thickness)
-        self._axes_helper = axes_helper_actors.get("group", {})
-        self._axes_helper_anchor = Group(name="Axes Helper Anchor")
         center_disk = axes_helper_actors.get("center_disk")
         axes_helper_disks = axes_helper_actors.get("disks", [])
         axes_helper_labels = axes_helper_actors.get("labels", [])
@@ -1466,6 +1801,39 @@ class ShowManager:
             np.asarray(axis_vector, dtype=np.float32)
             for axis_vector in axes_helper_actors.get("axis_vectors", [])
         ]
+
+        if view_ups is not None:
+            view_ups = [np.asarray(view_up, dtype=np.float32) for view_up in view_ups]
+            if len(view_ups) != len(axis_vectors):
+                raise ValueError(
+                    f"view_ups needs {len(axis_vectors)} entries, one per axis, "
+                    f"got {len(view_ups)}"
+                )
+            for label, view_up, axis_vector in zip(
+                labels, view_ups, axis_vectors, strict=False
+            ):
+                norm = float(np.linalg.norm(view_up))
+                if view_up.shape != (3,) or norm == 0:
+                    raise ValueError(
+                        f"view_up for axis {label!r} must be a non-zero (x, y, z) "
+                        f"direction, got {view_up.tolist()}"
+                    )
+                cos = abs(float(np.dot(view_up / norm, axis_vector)))
+                if cos > 0.999:
+                    raise ValueError(
+                        f"view_up for axis {label!r} is parallel to the axis, "
+                        "so the camera has no defined up"
+                    )
+        else:
+            view_ups = [None] * len(axis_vectors)
+
+        if click_callback is not None and callable(click_callback):
+            self._axes_helper_click_callback = click_callback
+        else:
+            self._axes_helper_click_callback = lambda _axis_dir: None
+
+        self._axes_helper = axes_helper_actors.get("group", {})
+        self._axes_helper_anchor = Group(name="Axes Helper Anchor")
 
         def _axes_pick_pointer_down(event):
             """
@@ -1480,21 +1848,41 @@ class ShowManager:
             nonlocal camera_rotation, object_rotation
             axis_direction = np.asarray(event.target._axes_direction, dtype=np.float32)
             event.stop_propagation()
-            set_camera_from_axis(self.screens[screen], axis_direction)
+            view_from = axis_direction
+            view_up = event.target._axes_view_up
+            if flip_on_repeat and _is_viewing_from(camera, axis_direction):
+                view_from = -axis_direction
+                view_up = next(
+                    (
+                        up
+                        for vector, up in zip(axis_vectors, view_ups, strict=False)
+                        if np.allclose(vector, view_from)
+                    ),
+                    None,
+                )
+            set_camera_from_axis(
+                self.screens[screen],
+                view_from,
+                view_up=view_up,
+                flip_on_repeat=False,
+            )
             camera_rotation = np.asarray([0, 0, 0, 1], dtype=np.float32).copy()
             object_rotation = np.asarray([0, 0, 0, 1], dtype=np.float32).copy()
             _axes_helper_render_callback()
             self._axes_helper_click_callback(axis_direction)
 
-        for disk_actor, label_actor, axis_vector in zip(
+        for disk_actor, label_actor, axis_vector, view_up in zip(
             axes_helper_disks,
             axes_helper_labels,
             axis_vectors,
+            view_ups,
             strict=False,
         ):
             axis_direction = np.array(axis_vector, dtype=np.float32)
             disk_actor._axes_direction = axis_direction
             label_actor._axes_direction = axis_direction
+            disk_actor._axes_view_up = view_up
+            label_actor._axes_view_up = view_up
             disk_actor.add_event_handler(
                 _axes_pick_pointer_down, EventType.POINTER_DOWN
             )
@@ -1562,6 +1950,11 @@ class ShowManager:
             repeat=True,
             name="axes_helper_rotation",
         )
+
+        self._axes_helper_anchor.endpoints = dict(
+            zip(labels, axes_helper_disks, strict=False)
+        )
+        return self._axes_helper_anchor
 
     @property
     def scene(self):
@@ -1698,14 +2091,273 @@ class ShowManager:
         ----------
         value : bool
             Set to True to enable events, False to disable them.
+
+        Notes
+        -----
+        Input is gated at the canvas boundary without changing renderer event
+        registration. Resize and close events remain enabled. A visible loader
+        keeps input blocked until it is hidden.
         """
         self.enable_events = value
-        if value:
-            self.renderer.enable_events()
+        if not value:
+            self._reset_interaction_state()
+        self._set_controllers_enabled(value)
+
+    def _set_controllers_enabled(self, enabled):
+        """
+        Set the camera controllers' state, unless drawing owns the camera.
+
+        A visible loader keeps the controllers off; the state is applied when it
+        hides.
+
+        Parameters
+        ----------
+        enabled : bool
+            Whether the controllers should be enabled.
+        """
+        enabled = enabled and not self._drawing
+        if self._loader_callback_name is not None:
+            self._loader_controller_states = [
+                (controller, enabled)
+                for controller, _ in self._loader_controller_states
+            ]
+            return
+        for screen in self.screens:
+            screen.controller.enabled = enabled
+
+    @property
+    def drawing_enabled(self):
+        """
+        Whether free-hand drawing is enabled.
+
+        Returns
+        -------
+        bool
+            True if dragging with the left button draws strokes.
+        """
+        return self._drawing
+
+    def enable_drawing(self, *, color=(1, 0, 0), thickness=2.0, pencil_color="#808080"):
+        """
+        Enable free-hand drawing with the left mouse button.
+
+        Each drag adds a line on the camera-facing plane through the scene
+        center. A pencil icon replaces the mouse pointer and the camera controllers
+        are disabled until `disable_drawing` is called.
+
+        Parameters
+        ----------
+        color : tuple or str, optional
+            RGB, RGBA or HEX color of new strokes.
+        thickness : float, optional
+            Thickness of new strokes in logical pixels.
+        pencil_color : tuple or str, optional
+            RGB, RGBA or HEX color of the pencil icon.
+        """
+        self._stroke_color = tuple(normalize_colors(color)[0])
+        self._stroke_thickness = thickness
+        if self._pencil is None:
+            self._pencil = Icon2D("pencil")
+            self._pencil.z_order = 100
+            self._pencil.actor.material.pick_write = False
+            self._pencil.set_visibility(False)
+        self._pencil.color = pencil_color
+        self._drawing = True
+        self._set_controllers_enabled(self.enable_events)
+
+    def disable_drawing(self):
+        """Disable free-hand drawing and restore the camera controllers."""
+        self._drawing = False
+        self._stroke_screen = None
+        self._stroke_actor = None
+        self._hide_pencil()
+        self._set_controllers_enabled(self.enable_events)
+        self.render()
+
+    def _hide_pencil(self):
+        """Hide the pencil icon, if any, and show the OS pointer again."""
+        if self._pencil is not None:
+            self._pencil.set_visibility(False)
+            _set_pointer_hidden(self.window, False)
+
+    def clear_drawing(self):
+        """Remove every stroke drawn so far."""
+        for stroke in self._strokes:
+            if stroke.parent is not None:
+                stroke.parent.remove(stroke)
+        self._strokes.clear()
+        self._stroke_actor = None
+        self.render()
+
+    def _handle_drawing(self, event):
+        """
+        Draw strokes and move the pencil icon from global pointer events.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The PyGfx pointer event object.
+        """
+        if not self._drawing:
+            return
+        screen = next(
+            (s for s in self.screens if s.viewport.is_inside(event.x, event.y)), None
+        )
+        if event.type == EventType.POINTER_DOWN:
+            if event.button == 1 and screen is not None and not UIContext.hot_ui:
+                self._stroke_screen = screen
+                self._stroke_plane_point = self._stroke_plane_center(screen)
+                self._stroke_points = np.full(
+                    (self._STROKE_INITIAL_CAPACITY, 3),
+                    self._pointer_on_plane(event),
+                    dtype=np.float32,
+                )
+                self._stroke_size = 1
+        elif event.type == EventType.POINTER_MOVE:
+            self._move_pencil(screen, event)
+            if self._stroke_screen is not None:
+                self._extend_stroke(event)
+            self.render()
         else:
-            self.renderer.disable_events()
-        for s in self.screens:
-            s.controller.enabled = value
+            self._stroke_screen = None
+            self._stroke_actor = None
+
+    def _stroke_plane_center(self, screen):
+        """
+        Find the point the stroke plane passes through, ignoring earlier strokes.
+
+        Parameters
+        ----------
+        screen : Screen
+            Screen being drawn on.
+
+        Returns
+        -------
+        ndarray, shape (3,)
+            Center of the bounding box of the non-stroke actors, or the point in
+            front of the camera midway (geometrically) between its near and far
+            planes when there are none.
+        """
+        boxes = [
+            box
+            for child in screen.scene.main_scene.children
+            if child not in self._strokes
+            and (box := child.get_world_bounding_box()) is not None
+        ]
+        if not boxes:
+            camera = screen.camera
+            depth = np.sqrt(camera.near * camera.far)
+            return camera.world.position + depth * camera.world.forward
+        boxes = np.stack(boxes)
+        return 0.5 * (boxes[:, 0].min(axis=0) + boxes[:, 1].max(axis=0))
+
+    def _pointer_on_plane(self, event):
+        """
+        Unproject a pointer position onto the current stroke plane.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The PyGfx pointer event object.
+
+        Returns
+        -------
+        ndarray, shape (3,)
+            World position under the pointer on the camera-facing stroke plane.
+        """
+        camera = self._stroke_screen.camera
+        x, y, width, height = self._stroke_screen.viewport.rect
+        ndc = (2 * (event.x - x) / width - 1, 1 - 2 * (event.y - y) / height)
+        near, far = (
+            linalg.vec_transform(
+                linalg.vec_unproject(
+                    ndc, camera.projection_matrix_inverse, matrix_is_inv=True, depth=d
+                ),
+                camera.world.matrix,
+            )
+            for d in (0, 1)
+        )
+        forward = camera.world.forward
+        ray = far - near
+        return near + ray * ((self._stroke_plane_point - near) @ forward) / (
+            ray @ forward
+        )
+
+    def _extend_stroke(self, event):
+        """
+        Append the pointer position to the current stroke and update its line.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The PyGfx pointer event object.
+        """
+        point = self._pointer_on_plane(event).astype(np.float32)
+        size = self._stroke_size
+        if np.array_equal(point, self._stroke_points[size - 1]):
+            return
+        grown = size == len(self._stroke_points)
+        if grown:
+            points = np.full((2 * size, 3), point, dtype=np.float32)
+            points[:size] = self._stroke_points
+            self._stroke_points = points
+        self._stroke_points[size] = point
+        size += 1
+        self._stroke_size = size
+        if not grown and self._stroke_actor is not None:
+            positions = self._stroke_actor.geometry.positions
+            positions.update_range(size - 1, 1)
+            positions.draw_range = (0, size)
+            return
+        # Unused capacity repeats a stroke point, so the bounding box stays exact.
+        geometry = Geometry(positions=self._stroke_points)
+        geometry.positions.draw_range = (0, size)
+        if self._stroke_actor is None:
+            self._stroke_actor = create_line(
+                geometry,
+                LineMaterial(
+                    color=self._stroke_color,
+                    thickness=self._stroke_thickness,
+                    pick_write=False,
+                    depth_test=False,
+                ),
+            )
+            self._stroke_actor.render_order = 1
+            self._stroke_screen.scene.add(self._stroke_actor)
+            self._strokes.append(self._stroke_actor)
+        else:
+            self._stroke_actor.geometry = geometry
+
+    def _move_pencil(self, screen, event):
+        """
+        Place the pencil icon at the pointer and hide the OS pointer while it shows.
+
+        The icon is hidden when the pointer is outside every screen or over UI.
+
+        Parameters
+        ----------
+        screen : Screen or None
+            Screen under the pointer, if any.
+        event : PointerEvent
+            The PyGfx pointer event object.
+        """
+        visible = screen is not None and not UIContext.hot_ui
+        if visible:
+            x, y, _, height = screen.viewport.rect
+            if self._pencil_scene is not screen.scene:
+                if self._pencil_scene is not None:
+                    self._pencil_scene.remove(self._pencil)
+                screen.scene.add(self._pencil)
+                self._pencil_scene = screen.scene
+            # UI coordinates are canvas-relative while the overlay camera covers
+            # only this screen's viewport.
+            self._pencil.set_position(
+                (event.x - x, UIContext.canvas_size[1] - height + event.y - y),
+                y_anchor=Anchor.BOTTOM,
+            )
+        if visible != self._pencil.actor.visible:
+            self._pencil.set_visibility(visible)
+            _set_pointer_hidden(self.window, visible)
 
     def get_fps(self):
         """
@@ -1779,7 +2431,7 @@ class ShowManager:
             self._qt_app.processEvents()
 
         for screen in self.screens:
-            update_camera(screen.camera, screen.size, screen.scene)
+            update_camera(screen.camera, size=screen.size, target=screen.scene)
         self._draw_function()
         if self._qt_app is not None:
             self._qt_app.processEvents()
@@ -1921,12 +2573,27 @@ class ShowManager:
             self._stats = Stats(self.renderer)
             self._stats_initialized = True
 
+        UIContext.activate(self._ui_state)
         self._frame_count += 1
         update_layout = True if self._frame_count == 2 else False
+        size = self._get_canvas_size()
+        if size is not None:
+            UIContext.canvas_size = size
+        overlay = None
+        if self._loader_callback_name is not None and size is not None:
+            if not np.array_equal(self._loader._get_size(), size):
+                self._loader.resize(size)
+            self._loader.update_layout()
+            overlay = self._loader_scene
         render_screens(
-            self.renderer, self.screens, stats=self._stats, is_dirty=update_layout
+            self.renderer,
+            self.screens,
+            stats=self._stats,
+            is_dirty=update_layout,
+            overlay=overlay,
         )
-        self._imgui and self._imgui.render()
+        if self._imgui is not None and self._loader_callback_name is None:
+            self._imgui.render()
         self.window.request_draw()
 
     def _draw_canvas(self):
@@ -1984,6 +2651,7 @@ class ShowManager:
         """
         Close the rendering window and terminate the application if necessary.
         """
+        self._stop_loader(redraw=False)
         self.window.close()
 
 
@@ -2039,7 +2707,7 @@ def snapshot(
         return arr
 
 
-def analyze_snapshot(im, *, colors=None, find_objects=True, strel=None):
+def analyze_snapshot(im, *, colors=None, bg_color=None, find_objects=True, strel=None):
     """
     Analyze snapshot from memory or file.
 
@@ -2051,6 +2719,8 @@ def analyze_snapshot(im, *, colors=None, find_objects=True, strel=None):
         or (X, Y, 4) where the last dimensions are the RGB or RGBA values.
     colors : tuple or list of tuples, optional
         List of colors to search in the image.
+    bg_color : tuple or array, optional
+        Background RGB color in 0-255. If None, the top-left pixel is used.
     find_objects : bool, optional
         If True it will calculate the number of objects that are different
         from the background and return their position in a new image.
@@ -2100,9 +2770,9 @@ def analyze_snapshot(im, *, colors=None, find_objects=True, strel=None):
         report.colors_found = flags
 
     if find_objects is True:
-        weights = [0.299, 0.587, 0.144]
+        weights = [0.299, 0.587, 0.114]
         gray = np.dot(im[..., :3], weights)
-        bg_color2 = im[0, 0][:3]
+        bg_color2 = im[0, 0][:3] if bg_color is None else np.asarray(bg_color)[:3]
         background = np.dot(bg_color2, weights)
 
         if strel is None:
