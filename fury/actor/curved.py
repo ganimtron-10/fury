@@ -350,14 +350,13 @@ def ellipsoid(
         + centers[:, np.newaxis, :]
     )
     all_vertices = transformed.reshape(-1, 3)
-    all_faces = np.tile(base_faces, (n_ellipsoids, 1)) + (
-        np.arange(n_ellipsoids)[:, None, None] * n_verts
-    )
-    all_faces = all_faces.reshape(-1, 3)
+    all_faces = (
+        base_faces[np.newaxis] + np.arange(n_ellipsoids)[:, None, None] * n_verts
+    ).reshape(-1, 3)
     all_colors = np.repeat(colors, n_verts, axis=0)
 
     return actor_from_primitive(
-        centers=centers,
+        centers=np.zeros_like(centers),
         vertices=all_vertices,
         faces=all_faces,
         colors=all_colors,
