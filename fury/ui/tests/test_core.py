@@ -940,7 +940,7 @@ def test_fixed_size_text_does_not_wrap_in_a_layout():
 
 
 def test_resized_text_follows_the_content_box_when_the_padding_changes():
-    text = "several words that need to wrap in a narrow column"
+    text = "go to the sun and a box of ice for us all"
     block = ui.TextBlock2D(text=text, size=(100, 200))
     block.resize((100, 200))
     block.set_layout(padding=20)
