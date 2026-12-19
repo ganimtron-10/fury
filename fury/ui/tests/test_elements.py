@@ -356,8 +356,8 @@ def test_playback_panel_layout_and_visibility():
     """Test visibility propagation and sub-component layout."""
     playback = ui.PlaybackPanel()
 
-    assert playback.panel in playback._children
-    assert playback._progress_bar in playback._children
+    assert playback.panel in playback._row._box_children
+    assert playback._progress_bar in playback._row._box_children
 
     playback.set_visibility(False)
     assert playback.panel.actors[0].visible is False
