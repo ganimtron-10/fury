@@ -1,4 +1,4 @@
-"""Fury UI module."""
+"""Network graphs with a GPU-based force-directed layout."""
 
 import lazy_loader as lazy
 

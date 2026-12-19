@@ -1,4 +1,4 @@
-"""Init file for visualization package."""
+"""3D actors: meshes, lines, points, text, volumes, slicers and glyphs."""
 
 import lazy_loader as lazy
 

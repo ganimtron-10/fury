@@ -1,4 +1,4 @@
-"""Init file for visualization package."""
+"""3D scientific visualization and animation in Python."""
 
 from importlib.util import find_spec
 import os

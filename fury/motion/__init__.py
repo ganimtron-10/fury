@@ -1,4 +1,4 @@
-"""Motion module."""
+"""Keyframe animation, camera animation, timelines and interpolators."""
 
 import lazy_loader as lazy
 

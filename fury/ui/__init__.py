@@ -1,4 +1,4 @@
-"""Fury UI module."""
+"""User interface components: panels, buttons, sliders, text boxes and menus."""
 
 import lazy_loader as lazy
 
