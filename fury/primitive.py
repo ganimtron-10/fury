@@ -137,7 +137,7 @@ def repeat_primitive_function(
     colors : ndarray, shape (N, 3) or (N, 4) or tuple (3,) or tuple (4,), optional
         RGB or RGBA (for opacity) colors for the primitives.
         R, G, B and A should be in the range [0, 1].
-    scales : ndarray, shape (N,) or (N, 3) or float or int, optional
+    scales : ndarray, shape (N,) or (N, 3) or tuple (3,) or float or int, optional
         Scaling factors for the primitives.
 
     Returns

@@ -564,7 +564,9 @@ def billboard(
         Per-billboard color. Accepts a hex string, RGB(A) in [0, 1], RGB(A)
         in [0, 255], or one such color per billboard.
     sizes : (N,2) | (2,) | float | (N,) array_like
-        Width/height per billboard. Scalar or single pair broadcast.
+        Width/height per billboard. A scalar or a tuple or list pair is broadcast.
+        A two-element array is read per billboard when there are two billboards.
+        Any other length raises ``ValueError``.
     opacity : float, optional
         Global opacity multiplier (0..1).
     enable_picking : bool

@@ -1156,3 +1156,8 @@ def test_ellipsoid_mesh_rejects_wrong_number_of_colors():
 def test_ellipsoid_mesh_colors_cover_every_vertex():
     obj = actor.ellipsoid(CENTERS_3, impostor=False, colors=np.eye(3))
     assert obj.geometry.colors.data.shape[0] == obj.geometry.positions.data.shape[0]
+    single = actor.ellipsoid(CENTERS_3, impostor=False, colors=(1, 0, 0))
+    assert (
+        single.geometry.colors.data.shape[0]
+        == (single.geometry.positions.data.shape[0])
+    )

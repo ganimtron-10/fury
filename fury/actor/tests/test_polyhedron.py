@@ -112,17 +112,31 @@ def test_box_rejects_wrong_length_scales():
 
 @pytest.mark.parametrize(
     "factory",
-    [actor.box, actor.cylinder, actor.sphere],
+    [actor.box, actor.cylinder, lambda c: actor.sphere(c, impostor=False)],
     ids=["box", "cylinder", "sphere"],
 )
 @pytest.mark.parametrize(
-    "centers",
-    [[[0, 0, 0]], np.array([1.0, 2.0, 3.0]), ((0, 0, 0), (1, 1, 1))],
+    "centers,expected",
+    [
+        ([[1, 2, 3]], [[1, 2, 3]]),
+        (np.array([1.0, 2.0, 3.0]), [[1, 2, 3]]),
+        (((0, 0, 0), (2, 2, 2)), [[0, 0, 0], [2, 2, 2]]),
+    ],
     ids=["list", "single-point", "tuple"],
 )
-def test_actors_accept_array_like_centers(factory, centers):
+def test_actors_accept_array_like_centers(factory, centers, expected):
     obj = factory(centers)
-    assert obj.geometry.positions.data.shape[0] > 0
+    expected = np.asarray(expected, dtype=float)
+    assert obj.prim_count == len(expected)
+    verts = obj.geometry.positions.data.reshape(len(expected), -1, 3)
+    np.testing.assert_allclose(verts.mean(axis=1), expected, atol=0.6)
+
+
+def test_box_array_of_three_scales_with_two_centers_is_per_axis():
+    box = actor.box(np.array([[0, 0, 0], [10, 0, 0]]), scales=np.array([4, 1, 1]))
+    verts = box.geometry.positions.data.reshape(2, -1, 3)
+    extents = verts.max(axis=1) - verts.min(axis=1)
+    np.testing.assert_allclose(extents, [[4, 1, 1]] * 2, atol=1e-5)
 
 
 @pytest.mark.parametrize("factory", [actor.box, actor.cylinder])
