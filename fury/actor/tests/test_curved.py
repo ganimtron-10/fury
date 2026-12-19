@@ -1121,17 +1121,17 @@ def test_ellipsoid_mesh_face_count_is_linear():
     )
 
 
-@pytest.mark.parametrize("first_center", [(5, 0, 0), (np.nan, 0, 0)])
-def test_ellipsoid_mesh_is_not_translated_twice(first_center):
+def test_ellipsoid_mesh_is_not_translated_twice():
     centers = np.array([[5.0, 0, 0], [9, 0, 0]])
-    mesh_centers = centers.copy()
-    mesh_centers[0] = first_center
     mesh = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=False)
     impostor = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=True)
     np.testing.assert_allclose(mesh.local.position, 0)
     np.testing.assert_allclose(
         mesh.get_world_bounding_box(), impostor.get_world_bounding_box(), atol=0.05
     )
-    if np.isnan(first_center[0]):
-        blanked = actor.ellipsoid(mesh_centers, lengths=(1, 1, 1), impostor=False)
-        np.testing.assert_allclose(blanked.local.position, 0)
+
+
+def test_ellipsoid_mesh_nan_first_center_keeps_actor_at_origin():
+    centers = np.array([[np.nan, 0, 0], [9, 0, 0]])
+    mesh = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=False)
+    np.testing.assert_allclose(mesh.local.position, 0)
