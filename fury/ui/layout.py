@@ -17,7 +17,7 @@ the height of wrapped text depends on its final width.
 """
 
 from dataclasses import dataclass, field, fields
-from enum import Enum
+from enum import StrEnum
 import math
 import numbers
 
@@ -25,14 +25,14 @@ _INF = math.inf
 _EPSILON = 1e-6
 
 
-class Direction(str, Enum):
+class Direction(StrEnum):
     """Axis along which a container lays out its children."""
 
     ROW = "row"
     COLUMN = "column"
 
 
-class Align(str, Enum):
+class Align(StrEnum):
     """Alignment of children inside a container."""
 
     START = "start"
@@ -42,7 +42,7 @@ class Align(str, Enum):
     SPACE_BETWEEN = "space_between"
 
 
-class Position(str, Enum):
+class Position(StrEnum):
     """How a node takes part in the layout of its parent."""
 
     FLOW = "flow"
@@ -50,7 +50,7 @@ class Position(str, Enum):
     FLOATING = "floating"
 
 
-class _Kind(str, Enum):
+class _Kind(StrEnum):
     """Sizing strategies for one axis."""
 
     FIXED = "fixed"
@@ -165,7 +165,7 @@ def fit(*, min=0, max=_INF):  # noqa: A002
     return Sizing(_Kind.FIT, min=float(min), max=float(max))
 
 
-def grow(weight=1, *, min=0, max=_INF):  # noqa: A002
+def grow(*, weight=1, min=0, max=_INF):  # noqa: A002
     """
     Size an axis to its content, then take a share of the leftover space.
 

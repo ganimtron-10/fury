@@ -61,7 +61,7 @@ def test_fit_is_clamped_by_min_and_max():
 
 
 def test_grow_shares_leftover_by_weight():
-    a, b = box(width=grow(1)), box(width=grow(3))
+    a, b = box(width=grow(weight=1)), box(width=grow(weight=3))
     root = LayoutNode(children=[a, b], width=fixed(100), height=10)
     solve(root)
     assert a.rect.width + b.rect.width == 100
@@ -366,7 +366,7 @@ def test_edges_shorthands(value, expected):
         lambda: Edges.of(-1),
         lambda: fixed(-1),
         lambda: fit(min=5, max=1),
-        lambda: grow(0),
+        lambda: grow(weight=0),
         lambda: percent(1.5),
         lambda: LayoutNode(align_main=Align.STRETCH),
         lambda: LayoutNode(align_cross=Align.SPACE_BETWEEN),
