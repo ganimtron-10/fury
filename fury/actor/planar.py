@@ -281,6 +281,7 @@ def disk(
     >>> show_manager = window.ShowManager(scene=scene, size=(600, 600))
     >>> show_manager.start()
     """
+    centers = fp._normalize_centers(centers)
     n_centers = len(centers)
     radii_arr = fp._normalize_geom_param(radii, n_centers, param_name="radii")
 
@@ -1036,6 +1037,7 @@ def ring(
     >>> show_manager = window.ShowManager(scene=scene, size=(600, 600))
     >>> show_manager.start()
     """
+    centers = fp._normalize_centers(centers)
     n_centers = len(centers)
     inner_arr = fp._normalize_geom_param(
         inner_radius, n_centers, param_name="inner_radius"

@@ -1102,3 +1102,57 @@ def test_ellipsoid_impostor_singular_transform():
     with render_manager(obj) as show_m:
         assert not snapshot_mask(render_snapshot(show_m)).any()
         assert show_m.renderer.get_pick_info((128, 128))["world_object"] is None
+
+
+CENTERS_3 = np.array([[0.0, 0, 0], [3, 0, 0], [6, 0, 0]])
+
+
+@pytest.mark.parametrize("impostor", [False, True], ids=["mesh", "impostor"])
+def test_sphere_two_centers_use_per_sphere_radii(impostor):
+    centers = np.array([[-3.0, 0, 0], [3, 0, 0]])
+    obj = actor.sphere(centers, radii=np.array([0.5, 2.0]), impostor=impostor)
+    if impostor:
+        np.testing.assert_allclose(obj.billboard_sizes, [[1, 1], [4, 4]])
+        np.testing.assert_allclose(obj.billboard_radii, [0.5, 2.0])
+    else:
+        verts = obj.geometry.positions.data.reshape(2, -1, 3)
+        extents = verts.max(axis=1) - verts.min(axis=1)
+        np.testing.assert_allclose(extents[:, 0], [1, 4], atol=0.05)
+
+
+def test_billboard_pair_tuple_with_two_centers_is_width_and_height():
+    obj = actor.billboard(np.zeros((2, 3)), sizes=(3, 5))
+    np.testing.assert_allclose(obj.billboard_sizes, [[3, 5], [3, 5]])
+
+
+def test_billboard_pair_array_with_two_centers_is_per_billboard():
+    obj = actor.billboard(np.zeros((2, 3)), sizes=np.array([3.0, 5.0]))
+    np.testing.assert_allclose(obj.billboard_sizes, [[3, 3], [5, 5]])
+
+
+@pytest.mark.parametrize("impostor", [False, True], ids=["mesh", "impostor"])
+def test_sphere_rejects_wrong_length_radii(impostor):
+    with pytest.raises(ValueError, match="radii"):
+        actor.sphere(CENTERS_3, radii=[1, 2], impostor=impostor)
+
+
+def test_sphere_rejects_wrong_number_of_colors():
+    with pytest.raises(ValueError, match="colors"):
+        actor.sphere(CENTERS_3, colors=np.ones((2, 3)), impostor=True)
+    with pytest.raises(ValueError, match="colors"):
+        actor.sphere(CENTERS_3, colors=np.ones((2, 3)), impostor=False)
+
+
+def test_billboard_rejects_wrong_number_of_sizes():
+    with pytest.raises(ValueError, match="sizes"):
+        actor.billboard(CENTERS_3, sizes=np.ones((2, 2)))
+
+
+def test_ellipsoid_mesh_rejects_wrong_number_of_colors():
+    with pytest.raises(ValueError, match="colors"):
+        actor.ellipsoid(CENTERS_3, impostor=False, colors=np.ones((2, 3)))
+
+
+def test_ellipsoid_mesh_colors_cover_every_vertex():
+    obj = actor.ellipsoid(CENTERS_3, impostor=False, colors=np.eye(3))
+    assert obj.geometry.colors.data.shape[0] == obj.geometry.positions.data.shape[0]
