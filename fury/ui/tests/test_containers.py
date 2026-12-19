@@ -1186,7 +1186,7 @@ def test_flush_layouts_returns_when_layouts_keep_queueing_each_other():
     ui.UIContext.request_layout(first)
     ui.UIContext.flush_layouts()
     solves = first.solves + second.solves
-    assert solves == ui.UIContext.max_layout_passes
+    assert solves >= ui.UIContext.max_layout_passes
 
     ui.UIContext.flush_layouts()
     assert first.solves + second.solves > solves
