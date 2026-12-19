@@ -599,6 +599,7 @@ class LayoutNode:
         self._solving = False
         self._size = [0.0, 0.0]
         self._content_size = [0.0, 0.0]
+        self._min_content = [0.0, 0.0]
         self._sized_by_content = [False, False]
         self._lines = []
         self._float_cycles = frozenset()
@@ -834,6 +835,65 @@ def _leaf_content_size(node, axis):
     return float(node.measure(max_width)[axis])
 
 
+def _min_content_width(node, flow):
+    """
+    Compute the narrowest width at which a node's content still fits.
+
+    Only text-like leaves have one: a leaf whose measured width shrinks when
+    it is asked for a narrower width can wrap down to its longest word. Other
+    leaves can be squeezed to nothing, as before. A container needs the sum of
+    the widths of its children in a row and the widest child otherwise.
+
+    Parameters
+    ----------
+    node : LayoutNode
+        The node, with the minimum widths of its children already computed.
+    flow : list of LayoutNode
+        The children that take part in the flow.
+
+    Returns
+    -------
+    float
+        The width in pixels, 0 if the node has no content that must not be
+        squeezed.
+    """
+    style = node.style
+    if flow:
+        floors = [c._min_content[0] + c.style.margin.total(0) for c in flow]
+        if style.main_axis() == 0 and not style.wrap:
+            floor = sum(floors) + style.gap * (len(flow) - 1)
+        else:
+            floor = max(floors)
+    elif node.measure is None:
+        return 0.0
+    else:
+        natural = float(node.measure(None)[0])
+        floor = float(node.measure(0)[0])
+        if floor >= natural - _EPSILON:
+            return 0.0
+    return floor + style.inset(0) if floor > _EPSILON else 0.0
+
+
+def _size_floor(node, axis):
+    """
+    Get the smallest size the solver may squeeze a node to.
+
+    Parameters
+    ----------
+    node : LayoutNode
+        The node.
+    axis : int
+        0 for horizontal and 1 for vertical.
+
+    Returns
+    -------
+    float
+        The larger of the sizing rule's ``min`` and the node's minimum content
+        width.
+    """
+    return max(_sizing(node, axis).min, node._min_content[axis])
+
+
 def _fit_pass(node, axis):
     """
     Compute the size each node wants from its content, bottom-up.
@@ -853,6 +913,9 @@ def _fit_pass(node, axis):
         content = _flow_content_size(node, flow, axis)
     else:
         content = _leaf_content_size(node, axis)
+
+    if axis == 0:
+        node._min_content[0] = _min_content_width(node, flow)
 
     sizing = _sizing(node, axis)
     wanted = content + node.style.inset(axis)
@@ -1025,7 +1088,7 @@ def _resolve_main_axis(line, content, gap, axis, *, wrap=False):
             free,
             axis,
             lambda n: n.style.shrink * n._size[axis],
-            lambda n: _sizing(n, axis).min,
+            lambda n: _size_floor(n, axis),
         )
 
 
@@ -1062,7 +1125,7 @@ def _fill(child, room, axis):
     axis : int
         0 for horizontal and 1 for vertical.
     """
-    size = _sizing(child, axis).clamp(room)
+    size = max(_sizing(child, axis).clamp(room), child._min_content[axis])
     if child.style.shrink == 0:
         size = max(size, child._size[axis])
     _set_size(child, axis, size)
@@ -1099,7 +1162,7 @@ def _resolve_cross_axis(line, available, axis, align):
             and child.style.shrink > 0
             and child._size[axis] > room
         ):
-            _set_size(child, axis, sizing.clamp(room))
+            _set_size(child, axis, max(sizing.clamp(room), child._min_content[axis]))
 
 
 def _build_lines(node, flow, content):

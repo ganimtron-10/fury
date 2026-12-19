@@ -631,3 +631,62 @@ def test_absolute_grow_and_percent_respect_margin():
 def test_optional_parameters_are_keyword_only(call):
     with pytest.raises(TypeError):
         call()
+
+
+def word_leaf(words, line_height, space=4, **properties):
+    """Create a leaf that wraps a sentence of words, one width per word."""
+
+    def measure(max_width):
+        if max_width is None:
+            return (sum(words) + space * (len(words) - 1), line_height)
+        lines, used, widest = 1, 0, 0
+        for word in words:
+            extra = word if used == 0 else space + word
+            if used and used + extra > max_width:
+                lines, used = lines + 1, word
+            else:
+                used += extra
+            widest = max(widest, used)
+        return (max(widest, max(words)), lines * line_height)
+
+    return LayoutNode(measure=measure, **properties)
+
+
+def test_text_does_not_shrink_below_its_longest_word():
+    words = [40, 70, 30]
+    text = word_leaf(words, 10, width=fit())
+    solve(LayoutNode(children=[text], width=fixed(20)))
+    assert text.rect.width == 70
+    assert text.rect.height == 30
+
+
+def test_fit_panel_with_text_keeps_the_longest_word_when_it_shrinks():
+    text = word_leaf([40, 70, 30], 10, width=fit())
+    panel = LayoutNode(children=[text], width=fit(), padding=5, shrink=3)
+    solve(LayoutNode(children=[panel], width=fixed(30)))
+    assert panel.rect.width == 80
+    assert text.rect.width == 70
+
+
+def test_row_of_texts_keeps_every_longest_word():
+    first = word_leaf([30, 50], 10, width=fit())
+    second = word_leaf([60, 20], 10, width=fit())
+    solve(LayoutNode(children=[first, second], gap=6, width=fixed(40)))
+    assert (first.rect.width, second.rect.width) == (50, 60)
+    assert second.rect.x == 56
+
+
+def test_boxes_without_wrapping_still_shrink_to_nothing():
+    a, b = text_leaf(100, 10, width=fit()), box(60, 10)
+    solve(LayoutNode(children=[a, b], width=fixed(30)))
+    assert b.rect.width < 60
+
+
+def test_text_in_a_narrow_column_keeps_the_longest_word():
+    text = word_leaf([40, 70, 30], 10)
+    solve(
+        LayoutNode(
+            children=[text], width=fixed(20), direction="column", align_cross="stretch"
+        )
+    )
+    assert text.rect.width == 70
