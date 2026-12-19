@@ -390,15 +390,50 @@ class UI(metaclass=abc.ABCMeta):
         actor : Mesh
             The PyGfx mesh to which event handlers should be attached.
         """
-        actor.add_event_handler(self.mouse_button_down_callback, EventType.POINTER_DOWN)
-        actor.add_event_handler(self.mouse_button_up_callback, EventType.POINTER_UP)
-        actor.add_event_handler(self.mouse_move_callback, EventType.POINTER_DRAG)
-        actor.add_event_handler(self._sync_hover_state, EventType.POINTER_MOVE)
-        actor.add_event_handler(self.key_press_callback, EventType.KEY_DOWN)
-        actor.add_event_handler(self.key_release_callback, EventType.KEY_UP)
-        actor.add_event_handler(self.pointer_enter_callback, EventType.POINTER_ENTER)
-        actor.add_event_handler(self.pointer_leave_callback, EventType.POINTER_LEAVE)
-        actor.add_event_handler(self.wheel_callback, EventType.WHEEL)
+        for callback, event_type in self._event_handlers():
+            actor.add_event_handler(callback, event_type)
+
+    def remove_events(self, actor):
+        """
+        Detach the event handlers `handle_events` attached to an actor.
+
+        An element that wraps another one and attaches its own handlers to the
+        same actor calls this on the wrapped element, so each event is handled
+        once.
+
+        Parameters
+        ----------
+        actor : Mesh
+            The PyGfx mesh from which the event handlers should be removed.
+
+        Raises
+        ------
+        KeyError
+            If the handlers are not attached to the actor.
+        """
+        for callback, event_type in self._event_handlers():
+            actor.remove_event_handler(callback, event_type)
+
+    def _event_handlers(self):
+        """
+        List the event handlers this UI component attaches to its actors.
+
+        Returns
+        -------
+        tuple
+            Pairs of a callback and the event type it handles.
+        """
+        return (
+            (self.mouse_button_down_callback, EventType.POINTER_DOWN),
+            (self.mouse_button_up_callback, EventType.POINTER_UP),
+            (self.mouse_move_callback, EventType.POINTER_DRAG),
+            (self._sync_hover_state, EventType.POINTER_MOVE),
+            (self.key_press_callback, EventType.KEY_DOWN),
+            (self.key_release_callback, EventType.KEY_UP),
+            (self.pointer_enter_callback, EventType.POINTER_ENTER),
+            (self.pointer_leave_callback, EventType.POINTER_LEAVE),
+            (self.wheel_callback, EventType.WHEEL),
+        )
 
     def add_callback(self, prop, event_type, callback, *, priority=0):
         """
