@@ -5,7 +5,11 @@ readme = """
 Tutorials
 =========
 
-How to use widgets, ui, actor and windows module. Below some examples and apps to go in details.
+.. meta::
+   :description: FURY tutorials with Python source code: 3D actors, UI components, keyframe animation, volume slicing, streamlines, physically based rendering and Qt apps.
+
+Learn FURY by example. Each tutorial shows the result and the full Python source,
+from a first scene to UI components, animation and complete demos.
 """
 position = 0   # it should always be 0
 enable = true  # it should always be true

@@ -1,9 +1,9 @@
 """
-==================
-Using FURY with Qt
-==================
+==================================
+Embedding FURY in a Qt Application
+==================================
 
-This example demonstrates how to use FURY with a Qt application to create a simple GUI.
+This example embeds a FURY window in a Qt application, next to regular Qt widgets.
 It integrates FURY's rendering capabilities with Qt's event handling and widget system.
 
 """
