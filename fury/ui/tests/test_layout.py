@@ -3,7 +3,6 @@
 import math
 
 import numpy as np
-import numpy.testing as npt
 import pytest
 
 from fury.ui.layout import (
