@@ -1,5 +1,6 @@
 """UI context module."""
 
+import logging
 from weakref import WeakSet
 
 import numpy as np
@@ -9,6 +10,7 @@ class UIContextClass:
     """Manage global UI context."""
 
     _instance = None
+    max_layout_passes = 10
 
     def __new__(cls):
         """
@@ -72,12 +74,38 @@ class UIContextClass:
         self._dirty_layouts.add(element)
 
     def flush_layouts(self):
-        """Solve every queued layout."""
-        while self._dirty_layouts:
+        """
+        Solve every queued layout.
+
+        Solving a layout can queue another one, so the queue is solved in
+        passes, at most ``max_layout_passes`` of them. Layouts still queued
+        after that stay queued for the next frame and a warning is logged, so
+        layouts that keep dirtying each other cannot hang a frame.
+
+        A layout that raises does not stop the others: every queued layout is
+        solved, then the first error is raised and the rest are logged.
+        """
+        errors = []
+        for _ in range(self.max_layout_passes):
+            if not self._dirty_layouts:
+                break
             elements = list(self._dirty_layouts)
             self._dirty_layouts.clear()
             for element in elements:
-                element.update_layout()
+                try:
+                    element.update_layout()
+                except Exception as error:
+                    errors.append(error)
+        if self._dirty_layouts:
+            logging.warning(
+                "Layouts are still queued after %d passes; they are solved on "
+                "the next frame.",
+                self.max_layout_passes,
+            )
+        for error in errors[1:]:
+            logging.error("Layout failed.", exc_info=error)
+        if errors:
+            raise errors[0]
 
     @property
     def active_ui(self):
