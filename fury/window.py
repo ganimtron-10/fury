@@ -391,6 +391,11 @@ def remove_ui_from_scene(ui_scene, ui_obj):
     if ui_obj.actors:
         ui_scene.remove(*ui_obj.actors)
 
+    ui_obj.reset_interaction_state()
+    if UIContext.active_ui is ui_obj:
+        ui_obj.on_blur(None)
+        UIContext.active_ui = None
+
     for child in ui_obj._children:
         remove_ui_from_scene(ui_scene, child)
 
@@ -842,6 +847,7 @@ class ShowManager:
         self._window_type = self._setup_window(window_type)
         self._is_dragging = False
         self._drag_target = None
+        self._controller_states = None
         self._drawing = False
         self._pencil = None
         self._pencil_scene = None
@@ -972,9 +978,7 @@ class ShowManager:
             self._loader_generation += 1
             name = f"_fury_loader_{id(self)}_{self._loader_generation}"
         self._loader_callback_name = name
-        if self._is_dragging:
-            # The blocked pointer-up cannot re-enable controllers after the loader.
-            self._toggle_screen_controllers(disable=False)
+        self._toggle_screen_controllers(disable=False)
         self._loader_controller_states = [
             (screen.controller, screen.controller.enabled) for screen in self.screens
         ]
@@ -1047,6 +1051,7 @@ class ShowManager:
         UIContext.activate(self._ui_state)
         self._repeat_key_event = None
         self._is_dragging = False
+        self._toggle_screen_controllers(disable=False)
         self._drag_target = None
         self._stroke_screen = None
         self._stroke_actor = None
@@ -1118,15 +1123,31 @@ class ShowManager:
 
     def _toggle_screen_controllers(self, disable):
         """
-        Toggle the enabled state for controllers across multiple screen viewports.
+        Disable the controllers of all screens, or give them back their state.
 
         Parameters
         ----------
         disable : bool
-            If True, deactivates the screen controllers; if False, enables them.
+            If True, the state of each controller is saved and the controllers
+            are deactivated. If False, each controller that is still deactivated
+            gets back the state it had before, so a controller the application
+            disabled stays disabled, and one a callback enabled stays enabled.
+            A callback that disables a controller during the press cannot be
+            told apart from the press itself, so it is undone on release.
         """
-        for screen in self.screens:
-            screen.controller.enabled = not (disable or self._drawing)
+        if disable:
+            if self._controller_states is None:
+                self._controller_states = [
+                    (screen.controller, screen.controller.enabled)
+                    for screen in self.screens
+                ]
+            for screen in self.screens:
+                screen.controller.enabled = False
+        elif self._controller_states is not None:
+            states, self._controller_states = self._controller_states, None
+            for controller, enabled in states:
+                if not controller.enabled:
+                    controller.enabled = enabled
 
     def _register_drag(self, event):
         """
@@ -2108,7 +2129,8 @@ class ShowManager:
         Set the camera controllers' state, unless drawing owns the camera.
 
         A visible loader keeps the controllers off; the state is applied when it
-        hides.
+        hides. While a UI element is pressed the controllers are off too, and the
+        state is applied when the pointer is released.
 
         Parameters
         ----------
@@ -2120,6 +2142,11 @@ class ShowManager:
             self._loader_controller_states = [
                 (controller, enabled)
                 for controller, _ in self._loader_controller_states
+            ]
+            return
+        if self._controller_states is not None:
+            self._controller_states = [
+                (controller, enabled) for controller, _ in self._controller_states
             ]
             return
         for screen in self.screens:
