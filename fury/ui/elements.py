@@ -2806,8 +2806,10 @@ class ButtonGroup(UI):
                 font_size=self.font_size,
                 font_family=self.font_family,
                 color=self.text_color,
+                bg_color=(0, 0, 0),
                 dynamic_bbox=True,
             )
+            text.background.opacity = 0.0
             # A dynamic_bbox text only knows its true width after the first
             # render; force the layout now so options don't overlap.
             self._measure_text(text)

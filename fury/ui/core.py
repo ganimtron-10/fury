@@ -23,6 +23,18 @@ from fury.ui.helpers import (
     get_anchor_to_multiplier,
 )
 
+_POINTER_CALLBACKS = tuple(
+    f"on_{button}_mouse_{action}"
+    for button in ("left", "right", "middle")
+    for action in (
+        "button_pressed",
+        "button_released",
+        "button_clicked",
+        "button_dragged",
+        "double_clicked",
+    )
+)
+
 
 class UI(metaclass=abc.ABCMeta):
     """
@@ -1331,9 +1343,12 @@ class TextBlock2D(UI):
         self._children.append(self.background)
         self.handle_events(self.actor)
 
-        self.background.on_left_mouse_button_pressed = lambda event: (
-            self.on_left_mouse_button_pressed(event)
-        )
+        for callback_name in _POINTER_CALLBACKS:
+            setattr(
+                self.background,
+                callback_name,
+                lambda event, name=callback_name: getattr(self, name)(event),
+            )
         self.background.on_key_press = lambda event: self.on_key_press(event)
         self.background.on_key_release = lambda event: self.on_key_release(event)
 
