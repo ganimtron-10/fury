@@ -1,5 +1,5 @@
 Introductory
 ------------
 
-Examples of the basic usage of the library, including how to create a simple model,
-how to train it, and how to make predictions with it.
+Start here: show your first actors, add text, split the window into several
+screens, embed FURY in a Qt application and add ImGui controls.

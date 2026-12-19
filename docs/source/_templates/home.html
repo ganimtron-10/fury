@@ -1,14 +1,59 @@
 {% extends "layout.html" %}
 
+{% set page_title = "FURY: 3D scientific visualization in Python" %}
+{% set page_description = "FURY (Free Unified Rendering in Python) is a free, open source Python library for 3D scientific visualization and animation, GPU accelerated with pygfx and WebGPU." %}
+
+{% block htmltitle %}
+<title>{{ page_title }}</title>
+{% endblock %}
+
 {% block extrahead %}
 {# sphinxext-opengraph skips this page: it has no doctree, so the tags are set here. #}
-<meta name="description" content="FURY - Free Unified Rendering in pYthon. A free and open-source software library for Scientific Visualization and 3D animations.">
+<meta name="description" content="{{ page_description }}">
 <meta property="og:type" content="website">
-<meta property="og:title" content="FURY - Free Unified Rendering in pYthon">
-<meta property="og:description" content="A free and open-source Python library for Scientific Visualization and 3D animations, GPU accelerated through pygfx and WebGPU.">
+<meta property="og:site_name" content="FURY">
+<meta property="og:title" content="{{ page_title }}">
+<meta property="og:description" content="{{ page_description }}">
 <meta property="og:url" content="{{ pageurl }}">
-<meta property="og:image" content="{{ pageurl }}_static/images/text-logo.png">
+<meta property="og:image" content="{{ pageurl }}_static/images/hero.jpg">
+<meta property="og:image:alt" content="Harmonic light, a grid of 36 light paths rendered with FURY">
 <meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@graph": [
+        {
+            "@type": "WebSite",
+            "name": "FURY",
+            "alternateName": "Free Unified Rendering in Python",
+            "url": "{{ pageurl }}"
+        },
+        {
+            "@type": "SoftwareApplication",
+            "name": "FURY",
+            "alternateName": "Free Unified Rendering in Python",
+            "description": "{{ page_description }}",
+            "url": "{{ pageurl }}",
+            "image": "{{ pageurl }}_static/images/hero.jpg",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Linux, macOS, Windows",
+            "softwareRequirements": "Python 3.12 or newer",
+            {% if "+" not in release %}
+            "softwareVersion": "{{ release }}",
+            {% endif %}
+            "license": "https://opensource.org/license/bsd-3-clause",
+            "isAccessibleForFree": true,
+            "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+            "citation": "https://doi.org/10.21105/joss.03384",
+            "sameAs": [
+                "https://github.com/fury-gl/fury",
+                "https://pypi.org/project/fury/",
+                "https://anaconda.org/conda-forge/fury"
+            ]
+        }
+    ]
+}
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@800;900&display=swap" rel="stylesheet">

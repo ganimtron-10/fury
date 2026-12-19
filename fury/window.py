@@ -1,5 +1,5 @@
 """
-FURY window module.
+Scenes, cameras, interactive windows, snapshots and recording.
 
 This module provides functionality for creating and managing rendering
 windows using PyGfx. It includes classes and functions for handling

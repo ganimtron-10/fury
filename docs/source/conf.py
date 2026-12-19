@@ -58,6 +58,7 @@ extensions = [
     "ablog",
     "sphinx_sitemap",
     "sphinxext.opengraph",
+    "ext.seo",
 ]
 
 # Exact Sphinx document names (without .rst) that intentionally use Jinja.
@@ -67,20 +68,23 @@ html_baseurl = os.environ.get("SPHINX_HTML_BASE_URL", "https://fury.gl/latest/")
 
 # Open Graph configuration
 ogp_site_url = html_baseurl
-ogp_image = html_baseurl + "_static/images/text-logo.png"
+ogp_image = html_baseurl + "_static/images/hero.jpg"
+ogp_image_alt = "Harmonic light, a grid of 36 light paths rendered with FURY"
+ogp_custom_meta_tags = ['<meta name="twitter:card" content="summary_large_image" />']
 
 # Sitemap configuration. html_baseurl already points at this build's own
 # deploy root (e.g. /dev/, /latest/, /vX.Y.x/), so the default scheme's
 # version/language prefixes are redundant and dropped. See _extra/robots.txt.
 sitemap_filename = "sitemap.xml"
 sitemap_url_scheme = "{link}"
-# Generated indexes and source views, of no value in search results.
+# Generated indexes, source views and post listings, of no value in search results.
 sitemap_excludes = [
     "search.html",
     "genindex.html",
     "py-modindex.html",
     "_modules/*",
     "*sg_execution_times.html",
+    "blog/*",
 ]
 
 # Configuration options for plot_directive. See:
@@ -148,6 +152,9 @@ todo_include_todos = False
 
 # The theme to use for HTML and HTML Help pages.
 html_theme = "pydata_sphinx_theme"
+
+# Follows the page title in browser tabs and search results.
+html_title = "FURY, 3D visualization in Python"
 
 # Define the shared manifest and the documentation build's version identity.
 json_url = os.environ.get(

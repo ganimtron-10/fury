@@ -2,6 +2,9 @@
 Release History
 ===============
 
+.. meta::
+   :description: Release notes for every version of FURY, the Python library for 3D scientific visualization.
+
 For a full list of the features implemented in the most recent release cycle, check out the release notes.
 
 .. toctree::

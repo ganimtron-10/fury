@@ -3,7 +3,7 @@ About
 =====
 
 .. meta::
-   :description: Discover FURY, a powerful Python library for advanced scientific visualization and 3D animations. Open-source, GPU-accelerated, and easy to use.
+   :description: What FURY is, who it is for and what it can do: a free, open source Python library for GPU accelerated 3D scientific visualization and animation.
 
 Overview
 --------
@@ -32,17 +32,15 @@ We hope that, if we fail to do this, you will let us know and we will try and ma
 Features
 --------
 
-- Physically based and Cinematic Rendering.
-- Ray Tracing and Signed Distance Functionality.
-- Includes multiple physics and collision engines.
-- Pythonic API easy to use with Numpy and Jupyter.
-- Multiplatform. With wheels available for Linux, Mac and Windows.
-- Super easy to install. Just write: pip install fury.
-- Provides integrated user interfaces.
-- Easy to create multithreaded animations.
-- Contains a series of shaders including a Principled BRDF and BTDF.
-- Enables LaTeX fonts in 3D.
-- Supports a series of 3D file formats including (.Obj and .glTF) and 2D file formats such as PNG.
+- GPU-accelerated rendering with pygfx and WebGPU.
+- NumPy arrays in: meshes, lines, points, volumes, glyphs and streamlines as 3D actors.
+- Physically based materials, transparency, lighting and custom shaders.
+- Built-in user interface components, such as panels, buttons and sliders.
+- Keyframe, camera and timeline animation.
+- GPU-based force-directed network visualization.
+- Desktop windows with GLFW or Qt, Jupyter notebooks, offscreen snapshots and ImGui controls.
+- Mesh loading through `Polyxios <https://polyxios.org/>`_, including ``.obj``, ``.ply``, ``.stl``, ``.vtk`` and ``.vtu``, and glTF scenes.
+- Runs on Linux, macOS and Windows. Install it with ``pip install fury``.
 
 Architecture
 ------------

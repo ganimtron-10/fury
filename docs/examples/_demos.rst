@@ -1,4 +1,5 @@
 Demos
 -----
 
-Below is a gallery of Demos. A bunch of apps powered by FURY.
+Complete scenes and apps built with FURY, from medical slicers and streamlines to a
+flight simulator.
