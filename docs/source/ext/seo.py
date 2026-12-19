@@ -11,6 +11,7 @@ import inspect
 import json
 from pathlib import PurePosixPath
 import re
+import textwrap
 from urllib.parse import urljoin
 
 from docutils import nodes
@@ -176,6 +177,30 @@ def written_description(doctree):
     return None
 
 
+def example_description(doctree):
+    """
+    Describe a gallery example with its first paragraph.
+
+    Sphinx-Gallery opens each page with a note about the download links, and
+    sphinxext.opengraph would carry on into the source code.
+
+    Parameters
+    ----------
+    doctree : docutils.nodes.document
+        Parsed page.
+
+    Returns
+    -------
+    str or None
+        Description for search results, if the example has an introduction.
+    """
+    for node in doctree.findall(nodes.paragraph):
+        if not isinstance(node.parent, nodes.section):
+            continue
+        return textwrap.shorten(node.astext(), width=200, placeholder="...")
+    return None
+
+
 def example_image(doctree):
     """
     Find the first still picture rendered by a gallery example.
@@ -228,6 +253,8 @@ def add_description(app, pagename, templatename, context, doctree):
         module_name = pagename.removeprefix("reference/")
         context["title"] = module_name
         description = module_description(module_name)
+    elif re.match(r"auto_examples/.+/viz_", pagename) and doctree is not None:
+        description = example_description(doctree)
 
     if description:
         tags += f'<meta name="description" content="{escape(description)}">\n'
