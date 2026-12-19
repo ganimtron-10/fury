@@ -1,4 +1,3 @@
-import logging
 import os
 from unittest.mock import patch
 
@@ -84,7 +83,7 @@ def test_show_manager_record_animation(tmp_path):
 
         assert fname.exists()
         assert fname.stat().st_size > 0
-        assert len(frames) == 2
+        assert len(frames) == 3
         assert frames[0].shape == (64, 64, 4)
         assert not np.array_equal(frames[0], frames[1])
         assert camera_animation.camera is original_camera
@@ -732,17 +731,13 @@ def test_show_manager_calculate_screen_sizes_explicit_bounding_boxes():
     assert screen_bbs == screen_config
 
 
-def test_show_manager_calculate_screen_sizes_invalid_bounding_boxes(caplog):
+def test_show_manager_calculate_screen_sizes_invalid_bounding_boxes():
     """Test calculate_screen_sizes with invalid bounding box format."""
     screen_config = [(0, 0, 400), (400, 0, 400, 400)]
     window_size = (800, 800)
 
-    with caplog.at_level(logging.ERROR):
-        with pytest.raises(SystemExit) as excinfo:
-            calculate_screen_sizes(screen_config, window_size)
-
-    assert excinfo.value.code == 1
-    assert "Invalid screen bounding box format" in caplog.text
+    with pytest.raises(ValueError, match="Invalid screen bounding box format"):
+        calculate_screen_sizes(screen_config, window_size)
 
 
 def test_show_manager_set_enable_events(ui_context):
@@ -2790,3 +2785,120 @@ def test_closing_the_canvas_removes_the_show_manager_camera():
     show_m.window.close()
 
     assert len(scene.main_scene.children) == children
+
+
+def moving_sphere_animation(scene, *, duration=1.0):
+    obj = lit_sphere()
+    scene.add(obj)
+    animation = Animation(actors=[obj], loop=False)
+    animation.set_position(0, [0, 0, 0])
+    animation.set_position(duration, [2, 0, 0])
+    return animation
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_renders_the_final_timestamp(tmp_path):
+    scene = Scene()
+    animation = moving_sphere_animation(scene)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+
+    frames = show_m.record_animation(
+        animation, tmp_path / "end", fps=10, return_frames=True
+    )
+
+    assert len(frames) == 11
+    assert animation.current_timestamp == pytest.approx(1.0)
+    assert not np.array_equal(frames[-1], frames[-2])
+    show_m.close()
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_uses_the_show_manager_view(tmp_path):
+    scene = Scene()
+    animation = moving_sphere_animation(scene)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+    show_m.render()
+    show_m.window.draw()
+    framed = show_m.snapshot()[..., :3].mean()
+    camera = show_m.screens[0].camera
+    camera.local.position = (60, 0, 0)
+    camera.look_at((0, 0, 0))
+
+    frames = show_m.record_animation(
+        animation, tmp_path / "view", fps=2, return_frames=True
+    )
+
+    assert framed > 5
+    assert frames[0][..., :3].mean() < framed / 2
+    np.testing.assert_allclose(camera.world.position, (60, 0, 0), atol=1e-4)
+    show_m.close()
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_follows_the_resized_window(tmp_path):
+    scene = Scene()
+    animation = moving_sphere_animation(scene)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(200, 200))
+    show_m.window.set_logical_size(320, 240)
+    show_m.window.draw()
+
+    assert show_m.size == (320, 240)
+    frames = show_m.record_animation(
+        animation, tmp_path / "size", fps=2, return_frames=True
+    )
+
+    assert frames[0].shape == (240, 320, 4)
+    show_m.close()
+
+
+@pytest.mark.parametrize("ext", ["jpg", "jpeg", "png", "bmp", "tiff"])
+def test_show_manager_snapshot_saves_every_supported_format(tmp_path, ext):
+    scene = Scene()
+    scene.add(lit_sphere())
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+    show_m.render()
+    show_m.window.draw()
+    fname = tmp_path / f"snapshot.{ext}"
+
+    arr = show_m.snapshot(fname=fname)
+
+    saved = load_image(str(fname))
+    assert saved.shape[:2] == arr.shape[:2]
+    if ext not in ("jpg", "jpeg"):
+        np.testing.assert_array_equal(saved[..., :3], arr[..., :3])
+    show_m.close()
+
+
+def test_invalid_screen_config_raises_value_error():
+    with pytest.raises(ValueError, match="x, y, w, h"):
+        ShowManager(
+            scene=Scene(),
+            screen_config=[(0, 0, 10)],
+            window_type="offscreen",
+            size=(50, 50),
+        )
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_matches_the_live_view_brightness(tmp_path):
+    scene = Scene()
+    animation = moving_sphere_animation(scene)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+    show_m.render()
+    show_m.window.draw()
+    live = show_m.snapshot()[..., :3].mean()
+    camera_lights = [child.visible for child in show_m.screens[0].camera.children]
+    children = len(scene.main_scene.children)
+
+    for index in range(2):
+        frames = show_m.record_animation(
+            animation, tmp_path / f"light{index}", fps=2, return_frames=True
+        )
+        np.testing.assert_allclose(frames[0][..., :3].mean(), live, rtol=0.03)
+
+    assert live > 5
+    assert len(scene.main_scene.children) == children
+    assert [child.visible for child in show_m.screens[0].camera.children] == (
+        camera_lights
+    )
+    show_m.close()

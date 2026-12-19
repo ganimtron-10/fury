@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from functools import reduce
 import logging
 import os
-import sys
 import time
 
 from PIL.Image import fromarray as image_from_array
@@ -454,6 +453,43 @@ def remove_ui_from_scene(ui_scene, ui_obj):
         remove_ui_from_scene(ui_scene, child)
 
 
+def _save_snapshot_array(arr, fname):
+    """
+    Save an RGBA snapshot to an image file.
+
+    The alpha channel is dropped for jpeg files, which cannot store it.
+
+    Parameters
+    ----------
+    arr : ndarray
+        RGBA image array of shape (H, W, 4).
+    fname : str or path-like
+        Output file name. The format follows the extension.
+    """
+    fname = os.fspath(fname)
+    if os.path.splitext(fname)[1].lower() in (".jpg", ".jpeg"):
+        arr = arr[..., :3]
+    image_from_array(arr).save(fname)
+
+
+def _copy_camera_view(source, target):
+    """
+    Give a camera the position, orientation and lens of another camera.
+
+    Parameters
+    ----------
+    source : Camera
+        The camera whose view is copied.
+    target : Camera
+        The camera that receives the view. Lens settings are copied only
+        between perspective and orthographic cameras.
+    """
+    if isinstance(source, PerspectiveCamera) and isinstance(target, PerspectiveCamera):
+        target.set_state(source.get_state())
+    else:
+        target.local.matrix = np.array(source.world.matrix)
+
+
 def create_screen(
     renderer, *, rect=None, scene=None, camera=None, controller=None, camera_light=True
 ):
@@ -761,8 +797,9 @@ def calculate_screen_sizes(screens, size):
         if all(len(screen) == 4 for screen in screens):
             return screens
         else:
-            logging.error("Invalid screen bounding box format. Expected (x, y, w, h).")
-            sys.exit(1)
+            raise ValueError(
+                "Invalid screen bounding box format. Expected (x, y, w, h)."
+            )
 
     screen_bbs = []
 
@@ -1389,6 +1426,7 @@ class ShowManager:
             The size (width, height) of the window in pixels.
         """
         UIContext.activate(self._ui_state)
+        self._size = (int(round(size[0])), int(round(size[1])))
         self._on_resize(size)
         UIContext.canvas_size = size
         update_viewports(
@@ -1656,9 +1694,15 @@ class ShowManager:
         if scene is None and self.screens:
             scene = self.screens[0].scene
 
+        source = self.screens[0] if self.screens else None
+        if source is not None and scene is not source.scene:
+            source = None
+
         show_m = ShowManager(
             scene=scene, size=size, window_type="offscreen", pixel_ratio=1.0
         )
+        if source is not None:
+            _copy_camera_view(source.camera, show_m.screens[0].camera)
         if getattr(animation, "_scene", None) is None:
             animation.add_to_scene(show_m.screens[0].scene)
         camera_changes = self._setup_camera_animations(
@@ -1669,10 +1713,13 @@ class ShowManager:
         timestamps = [0.0]
         if duration > 0:
             timestamps = np.arange(0, duration, speed / fps).tolist()
+            if not np.isclose(timestamps[-1], duration):
+                timestamps.append(duration)
 
         frames = [] if return_frames else None
         writer = None
         timeline_state = None
+        hidden_lights = []
         if isinstance(animation, Timeline):
             timeline_state = (
                 animation.playing,
@@ -1682,6 +1729,14 @@ class ShowManager:
             if animation.playing:
                 animation.pause()
         try:
+            if source is not None:
+                hidden_lights = [
+                    light
+                    for light in source.camera.children
+                    if isinstance(light, DirectionalLight) and light.visible
+                ]
+                for light in hidden_lights:
+                    light.visible = False
             writer = cv2.VideoWriter(
                 fname,
                 cv2.VideoWriter_fourcc(*"mp4v"),
@@ -1702,6 +1757,8 @@ class ShowManager:
                     frames.append(frame)
                 writer.write(cv2.cvtColor(frame[:, :, :3], cv2.COLOR_RGB2BGR))
         finally:
+            for light in hidden_lights:
+                light.visible = True
             if writer is not None:
                 writer.release()
             for camera_animation, camera in camera_changes:
@@ -2458,8 +2515,7 @@ class ShowManager:
 
         arr = np.asarray(self.renderer.snapshot())
         if fname is not None:
-            img = image_from_array(arr)
-            img.save(fname)
+            _save_snapshot_array(arr, fname)
         return arr
 
     def _qt_snapshot(self, *, fname=None):
@@ -2537,7 +2593,7 @@ class ShowManager:
             arr[y0:y1, x0:x1] = render_arr[src_y0:src_y1, src_x0:src_x1]
 
         if fname is not None:
-            image_from_array(arr).save(fname)
+            _save_snapshot_array(arr, fname)
 
         return arr
 
