@@ -3,7 +3,8 @@
 Adding a Skybox
 ===============
 
-This example demonstrates how to use the add a skybox to a scene in FURY.
+This example demonstrates how to add a skybox to a scene in FURY, from six cube map images
+that also light the objects in it.
 
 """
 

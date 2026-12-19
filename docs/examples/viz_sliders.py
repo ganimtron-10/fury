@@ -2,6 +2,9 @@
 ==========
 UI Sliders
 ==========
+
+This example shows the slider UI elements of FURY: horizontal and vertical line
+sliders, a ring slider for angles, and double and range sliders for intervals.
 """
 
 from fury.ui import LineSlider2D, RingSlider2D, LineDoubleSlider2D, RangeSlider

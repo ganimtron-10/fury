@@ -2,6 +2,9 @@
 ================
 PlaybackPanel UI
 ================
+
+This example uses the ``PlaybackPanel`` UI element to play, pause, loop and change
+the speed of an animated cube, and to move through time with a progress bar.
 """
 
 import numpy as np

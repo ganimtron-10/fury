@@ -3,7 +3,8 @@
 Panel2D
 =======
 
-This example shows how to use the Panel2D.
+This example shows how to group UI elements in a ``Panel2D`` with a border, placing
+them by pixel position or centered with an anchor.
 """
 
 ##############################################################################

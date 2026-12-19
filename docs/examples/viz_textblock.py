@@ -2,6 +2,9 @@
 =======================================
 TextBlock2D Alignment and Justification
 =======================================
+
+This example places nine ``TextBlock2D`` elements in a grid to compare every
+combination of horizontal and vertical text justification.
 """
 
 ##############################################################################
