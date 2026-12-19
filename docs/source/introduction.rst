@@ -38,7 +38,7 @@ Features
 - Built-in user interface components, such as panels, buttons and sliders.
 - Keyframe, camera and timeline animation.
 - GPU-based force-directed network visualization.
-- Desktop windows with GLFW, Qt and ImGui, Jupyter notebooks, and offscreen snapshots.
+- Desktop windows with GLFW or Qt, Jupyter notebooks, offscreen snapshots and ImGui controls.
 - Mesh loading through `Polyxios <https://polyxios.org/>`_, including ``.obj``, ``.ply``, ``.stl``, ``.vtk`` and ``.vtu``, and glTF scenes.
 - Runs on Linux, macOS and Windows. Install it with ``pip install fury``.
 

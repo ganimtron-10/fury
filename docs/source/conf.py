@@ -70,8 +70,6 @@ html_baseurl = os.environ.get("SPHINX_HTML_BASE_URL", "https://fury.gl/latest/")
 ogp_site_url = html_baseurl
 ogp_image = html_baseurl + "_static/images/hero.jpg"
 ogp_image_alt = "Harmonic light, a grid of 36 light paths rendered with FURY"
-# Share examples and posts with their own picture when they have one.
-ogp_use_first_image = True
 ogp_custom_meta_tags = ['<meta name="twitter:card" content="summary_large_image" />']
 
 # Sitemap configuration. html_baseurl already points at this build's own

@@ -75,7 +75,7 @@ Contributors
         <div class="github_visualization_contributor_info">
             <div class="github_visualization_contributor_stat_row">
                 <div class="github_visualization_contributor_img_holder">
-                    <img class="github_visualization_contributor_img" src="{{ contributor.avatar_url }}" alt="{{ contributor.fullname or contributor.username }}">
+                    <img class="github_visualization_contributor_img" src="{{ contributor.avatar_url }}" alt="">
                 </div>
                 {% if contributor.fullname %}
                 <span class="github_visualization_contributor_name">{{ contributor.fullname }}</span>

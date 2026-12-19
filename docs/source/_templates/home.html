@@ -38,7 +38,9 @@
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Linux, macOS, Windows",
             "softwareRequirements": "Python 3.12 or newer",
+            {% if "+" not in release %}
             "softwareVersion": "{{ release }}",
+            {% endif %}
             "license": "https://opensource.org/license/bsd-3-clause",
             "isAccessibleForFree": true,
             "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},

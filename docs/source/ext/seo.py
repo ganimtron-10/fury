@@ -18,7 +18,7 @@ from sphinx_gallery.directives import imgsgnode
 
 # Generated listings, of no value in search results.
 NOINDEX = re.compile(
-    r"(search|genindex|py-modindex|_modules/.*|(.*/)?sg_execution_times)$"
+    r"(search|genindex|py-modindex|_modules/.*|blog/.*|(.*/)?sg_execution_times)$"
 )
 
 DESCRIPTIONS = {
@@ -126,9 +126,11 @@ def post_data(page_url, title, post):
         "headline": title,
         "url": page_url,
         "datePublished": post.date.date().isoformat(),
-        "dateModified": (post.update or post.date).date().isoformat(),
         "publisher": {"@type": "Organization", "name": "FURY"},
     }
+    # Posts without an update date repeat their publication date here.
+    if post.update and post.update > post.date:
+        data["dateModified"] = post.update.date().isoformat()
     if post.author:
         data["author"] = [{"@type": "Person", "name": str(a)} for a in post.author]
     return data
@@ -179,6 +181,7 @@ def example_image(doctree):
     Find the first still picture rendered by a gallery example.
 
     Sphinx-Gallery has its own image node, which sphinxext.opengraph skips.
+    GIFs are left out, as releases move them away from the docs site.
 
     Parameters
     ----------
@@ -223,11 +226,24 @@ def add_description(app, pagename, templatename, context, doctree):
     description = DESCRIPTIONS.get(pagename)
     if re.match(r"reference/fury(\.|$)", pagename):
         module_name = pagename.removeprefix("reference/")
-        context["title"] = f"{module_name} API"
+        context["title"] = module_name
         description = module_description(module_name)
 
     if description:
         tags += f'<meta name="description" content="{escape(description)}">\n'
+        if doctree is None:
+            # sphinxext.opengraph skips pages made from a template alone.
+            page = app.builder.get_target_uri(pagename)
+            open_graph = {
+                "og:title": plain_text(context["title"]),
+                "og:type": "website",
+                "og:url": urljoin(app.config.html_baseurl, page),
+                "og:description": description,
+                "og:image": app.config.ogp_image,
+                "og:image:alt": app.config.ogp_image_alt,
+            }
+            for name, content in open_graph.items():
+                tags += f'<meta property="{name}" content="{escape(content)}">\n'
 
     # Fields read by sphinxext.opengraph, which runs after this handler.
     fields = {}
@@ -272,8 +288,8 @@ def add_structured_data(app, pagename, templatename, context, doctree):
     title = plain_text(context["title"])
     parents = context.get("parents") or []
     context["metatags"] += json_ld(breadcrumb_data(page_url, base_url, title, parents))
-    if pagename in context["ablog"]:
-        post = context["ablog"][pagename]
+    post = context["ablog"][pagename] if pagename in context["ablog"] else None
+    if post and post.published:
         context["metatags"] += json_ld(post_data(page_url, title, post))
 
 
