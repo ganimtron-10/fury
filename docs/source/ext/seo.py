@@ -244,6 +244,7 @@ def add_description(app, pagename, templatename, context, doctree):
             }
             for name, content in open_graph.items():
                 tags += f'<meta property="{name}" content="{escape(content)}">\n'
+            tags += "".join(f"{tag}\n" for tag in app.config.ogp_custom_meta_tags)
 
     # Fields read by sphinxext.opengraph, which runs after this handler.
     fields = {}
@@ -290,7 +291,7 @@ def add_structured_data(app, pagename, templatename, context, doctree):
     context["metatags"] += json_ld(breadcrumb_data(page_url, base_url, title, parents))
     post = context["ablog"][pagename] if pagename in context["ablog"] else None
     if post and post.published:
-        context["metatags"] += json_ld(post_data(page_url, title, post))
+        context["metatags"] += json_ld(post_data(context["pageurl"], title, post))
 
 
 def setup(app):
