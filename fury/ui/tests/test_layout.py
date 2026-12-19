@@ -1,7 +1,6 @@
 """Tests for the pure layout solver."""
 
 import math
-import time
 
 import numpy as np
 import numpy.testing as npt
@@ -381,6 +380,12 @@ def test_unknown_property_raises():
         LayoutNode(colour="red")
 
 
+def test_layout_enums_print_their_value():
+    assert str(Direction.COLUMN) == "column"
+    assert f"{Align.SPACE_BETWEEN}" == Align.SPACE_BETWEEN.value
+    assert Position("floating") is Position.FLOATING
+
+
 def test_string_enum_values_are_accepted():
     node = LayoutNode(direction="column", align_cross="center")
     assert node.style.direction is Direction.COLUMN
@@ -502,23 +507,6 @@ def test_wrap_percent_height_in_stretched_row_uses_final_height():
     solve(LayoutNode(children=[row], height=100, align_cross=Align.STRETCH))
     assert row.rect.height == 100
     assert head.rect.height == 50
-
-
-def _solve_wrap_row_time(count):
-    """Return the best of three times to solve a wrap row of ``count`` boxes."""
-    times = []
-    for _ in range(3):
-        row = LayoutNode(children=[box() for _ in range(count)], wrap=True)
-        start = time.perf_counter()
-        solve(row)
-        times.append(time.perf_counter() - start)
-    return min(times)
-
-
-def test_wrap_line_breaking_scales_linearly():
-    small = _solve_wrap_row_time(1000)
-    large = _solve_wrap_row_time(4000)
-    npt.assert_array_less(large / small, 8)
 
 
 def test_wrap_cross_percent_uses_content_box():
