@@ -3718,3 +3718,71 @@ def test_line_slider_resize_changes_the_length_along_the_track():
     vertical.resize((7, 250))
     npt.assert_array_equal(vertical.size, (20, 250))
     npt.assert_array_equal(vertical.track.size, (5, 250))
+
+
+def _playback_edges(playback):
+    """Return the left and right edge of the panel, progress bar and time."""
+    origin = playback.get_position()[0]
+    edges = []
+    for element in (playback.panel, playback._progress_bar, playback.time_text):
+        left = element.get_position(Anchor.LEFT, Anchor.TOP)[0] - origin
+        edges.append((left, left + element.size[0]))
+    return edges
+
+
+def test_playback_panel_lays_out_its_controls_in_a_row():
+    """The controls, progress bar and time sit side by side inside the width."""
+    fetch_viz_icons()
+    playback = ui.PlaybackPanel(width=900, position=(30, 40))
+    playback._row.update_layout()
+    (panel, bar, time_text) = _playback_edges(playback)
+
+    npt.assert_array_equal(playback.panel.size, (220, 45))
+    assert panel[0] == 5
+    assert bar[0] == panel[1] + 10
+    assert time_text[0] == bar[1] + 10
+    assert time_text[1] <= 900 - 5
+    assert time_text[1] + 5 + 10 > 900 - 20
+    npt.assert_array_equal(playback.size, (900, 55))
+
+    buttons = [
+        playback._play_pause_btn,
+        playback._stop_btn,
+        playback._loop_btn,
+        playback._slow_down_btn,
+        playback.speed_text,
+        playback._speed_up_btn,
+    ]
+    lefts = [b.get_position(Anchor.LEFT, Anchor.TOP)[0] for b in buttons]
+    assert lefts == sorted(lefts)
+    assert lefts[0] >= playback.panel.get_position()[0]
+    assert (
+        buttons[-1].get_position(Anchor.LEFT, Anchor.TOP)[0] + buttons[-1].size[0]
+        <= playback.panel.get_position()[0] + 220
+    )
+
+
+def test_playback_panel_progress_bar_grows_with_the_width():
+    """Resizing the panel gives the extra width to the progress bar."""
+    fetch_viz_icons()
+    playback = ui.PlaybackPanel(width=600)
+    playback._row.update_layout()
+    narrow = playback._progress_bar.size[0]
+    playback.resize((800, 55))
+    playback._row.update_layout()
+    assert playback._progress_bar.size[0] == narrow + 200
+    npt.assert_array_equal(playback.size, (800, 55))
+    (_, _, time_text) = _playback_edges(playback)
+    assert time_text[1] <= 800 - 5
+
+
+def test_playback_panel_moves_as_one():
+    """Moving the panel moves the controls, the bar and the time together."""
+    fetch_viz_icons()
+    playback = ui.PlaybackPanel(width=700, position=(0, 0))
+    playback._row.update_layout()
+    before = _playback_edges(playback)
+    playback.set_position((120, 80))
+    playback._row.update_layout()
+    assert _playback_edges(playback) == before
+    npt.assert_array_equal(playback.panel.get_position(), (125, 85))

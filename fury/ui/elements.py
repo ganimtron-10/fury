@@ -52,7 +52,7 @@ from fury.ui.core import (
     TextBlock2D,
 )
 from fury.ui.helpers import clip_overflow
-from fury.ui.layout import Align, Direction, LayoutRect, grow, percent
+from fury.ui.layout import Align, Direction, LayoutRect, fixed, grow, percent
 
 TWO_PI = 2.0 * np.pi
 
@@ -836,18 +836,32 @@ class PlaybackPanel(UI):
         )
         self._progress_bar.track.color = (1, 0, 0)
 
-        self.panel.add_element(self._play_pause_btn, (10, 10))
-        self.panel.add_element(self._stop_btn, (45, 10))
-        self.panel.add_element(self._loop_btn, (80, 10))
-        self.panel.add_element(self._slow_down_btn, (125, 15))
-        self.panel.add_element(self.speed_text, (157, 15), anchor="center")
-        self.panel.add_element(self._speed_up_btn, (195, 15))
+        self.panel.set_layout(padding=10, gap=10, align_cross=Align.CENTER)
+        self.panel.add(self._play_pause_btn)
+        self.panel.add(self._stop_btn)
+        self.panel.add(self._loop_btn)
+        self.panel.add(self._slow_down_btn, margin=(0, 0, 0, 10))
+        self.panel.add(self.speed_text, width=fixed(30))
+        self.panel.add(self._speed_up_btn)
 
         self._play_pause_btn.on_clicked = self._play_pause_callback
         self._stop_btn.on_clicked = lambda e: self.stop()
         self._loop_btn.on_clicked = self._loop_callback
         self._speed_up_btn.on_clicked = self._speed_up_callback
         self._slow_down_btn.on_clicked = self._slow_down_callback
+        self._row = Row(
+            self.panel,
+            self._progress_bar,
+            self.time_text,
+            width=self._width,
+            height=55,
+            padding=5,
+            gap=10,
+            align_cross=Align.CENTER,
+        )
+        self._progress_bar.set_layout(width=grow(min=10))
+        self._children.append(self._row)
+
         self._progress_bar.on_moving_slider = self._on_progress_change
 
         self.panel.on_left_mouse_button_pressed = self.left_button_pressed
@@ -857,25 +871,23 @@ class PlaybackPanel(UI):
         self.panel.background.on_left_mouse_button_dragged = self.left_button_dragged
 
     def _update_actors_position(self):
-        """Update internal actor positions."""
-        pos = self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
-
-        self.panel.set_position(pos + (5, 5))
-
-        pbar_length = max(self._width - 330, 10.0)
-        self._progress_bar._length = pbar_length
-
-        self._progress_bar.set_position(
-            (pos[0] + 240, pos[1] + 27), x_anchor=Anchor.LEFT, y_anchor=Anchor.CENTER
+        """Move the row that holds the controls together with the panel."""
+        self._row.set_position(
+            self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
         )
 
-        self.time_text.set_position(
-            (pos[0] + 250 + pbar_length, pos[1] + 27),
-            x_anchor=Anchor.LEFT,
-            y_anchor=Anchor.CENTER,
-        )
+    def resize(self, size):
+        """
+        Change the width of the playback panel.
 
-        self._children.extend([self.panel, self._progress_bar, self.time_text])
+        Parameters
+        ----------
+        size : (int, int)
+            Width and height in pixels. The height is fixed, so only the width
+            is used.
+        """
+        self._width = int(size[0])
+        self._row.set_layout(width=self._width)
 
     def _get_actors(self):
         """
