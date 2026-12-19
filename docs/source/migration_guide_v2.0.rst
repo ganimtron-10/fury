@@ -4,6 +4,9 @@
 Migration Guide: FURY 0.12.0 → v2.0.0
 ==================================================
 
+.. meta::
+   :description: How to move FURY code from 0.12 (VTK) to 2.x (pygfx and WebGPU), with before and after examples for scenes, actors, colors, UI and events.
+
 This document catalogs all user-level API changes introduced between FURY
 ``0.12.x`` and the ``master`` branch (targeting FURY ``v2.0.0``). Every
 entry is grounded in the actual source code and the official release notes
