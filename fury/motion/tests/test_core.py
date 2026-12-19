@@ -14,6 +14,7 @@ from fury.motion.interpolator import (
     spline_interpolator,
     step_interpolator,
 )
+from fury.window import Scene
 
 
 @pytest.fixture
@@ -291,3 +292,150 @@ def test_camera_animation_update_before_add_to_scene():
     anim.update_animation()
 
     assert anim.current_timestamp < 1
+
+
+def make_box(position=(0, 0, 0), scale=(1, 1, 1)):
+    obj = box(np.array([[0, 0, 0]]), colors=np.array([[1, 0, 0]]))
+    obj.local.position = position
+    obj.local.scale = scale
+    return obj
+
+
+def test_scale_only_animation_keeps_actor_position():
+    obj = make_box(position=(5, 6, 7))
+    anim = Animation(actors=[obj])
+    anim.set_scale(0, [1, 1, 1])
+    anim.set_scale(1, [2, 2, 2])
+    anim.update_animation(time=0.5)
+
+    npt.assert_allclose(obj.local.position, (5, 6, 7), atol=1e-5)
+    npt.assert_allclose(obj.local.scale, (1.5, 1.5, 1.5), atol=1e-5)
+
+
+def test_rotation_only_animation_keeps_actor_position_and_scale():
+    obj = make_box(position=(5, 6, 7), scale=(3, 3, 3))
+    anim = Animation(actors=[obj])
+    anim.set_rotation(0, [0, 0, 0])
+    anim.set_rotation(1, [0, 90, 0])
+    anim.update_animation(time=1)
+
+    npt.assert_allclose(obj.local.position, (5, 6, 7), atol=1e-5)
+    npt.assert_allclose(obj.local.scale, (3, 3, 3), atol=1e-5)
+    expected = transform.Rotation.from_euler("xyz", [0, 90, 0], degrees=True)
+    npt.assert_allclose(
+        transform.Rotation.from_quat(obj.local.rotation).as_matrix(),
+        expected.as_matrix(),
+        atol=1e-5,
+    )
+
+
+def test_position_only_animation_keeps_actor_scale_per_actor():
+    first = make_box(scale=(3, 3, 3))
+    second = make_box(scale=(2, 1, 4))
+    anim = Animation(actors=[first, second])
+    anim.set_position(0, [0, 0, 0])
+    anim.set_position(1, [1, 0, 0])
+    anim.update_animation(time=0.5)
+
+    npt.assert_allclose(first.local.scale, (3, 3, 3), atol=1e-5)
+    npt.assert_allclose(second.local.scale, (2, 1, 4), atol=1e-5)
+    npt.assert_allclose(first.local.position, (0.5, 0, 0), atol=1e-5)
+
+    anim.update_animation(time=1)
+    npt.assert_allclose(second.local.scale, (2, 1, 4), atol=1e-5)
+    npt.assert_allclose(second.local.position, (1, 0, 0), atol=1e-5)
+
+
+def test_child_animation_keeps_actor_scale_under_parent_transform():
+    obj = make_box(scale=(3, 3, 3))
+    parent = Animation()
+    parent.set_position(0, [10, 0, 0])
+    parent.set_position(1, [10, 0, 0])
+    child = Animation(actors=[obj])
+    child.set_position(0, [0, 0, 0])
+    child.set_position(1, [1, 0, 0])
+    parent.add_child_animation(child)
+
+    for time in (0.0, 0.5, 1.0):
+        parent.update_animation(time=time)
+        npt.assert_allclose(obj.local.scale, (3, 3, 3), atol=1e-5)
+        npt.assert_allclose(obj.local.position, (10 + time, 0, 0), atol=1e-5)
+
+
+def test_looping_scene_events_repeat_every_cycle():
+    scene = Scene()
+    obj = make_box()
+    anim = Animation(actors=[obj], loop=True)
+    anim.set_position(0, [0, 0, 0])
+    anim.set_position(2, [1, 0, 0])
+    anim.add_to_scene_at(0)
+    anim.remove_from_scene_at(1.0)
+    anim.add_to_scene_at(1.5)
+    anim.add_to_scene(scene)
+
+    expected = {0.5: True, 1.2: False, 1.7: True, 2.5: True, 3.2: False, 3.7: True}
+    for time, inside in expected.items():
+        anim.update_animation(time=time)
+        npt.assert_equal(obj in scene.main_scene.children, inside)
+
+
+def test_camera_animation_runs_property_callbacks_and_children():
+    camera = PerspectiveCamera()
+    obj = make_box()
+    camera_anim = CameraAnimation(camera=camera)
+    camera_anim.set_position(0, [0, 0, 0])
+    camera_anim.set_position(1, [4, 0, 0])
+    seen = []
+    camera_anim.add_update_callback(seen.append, prop="position")
+
+    actor_anim = Animation(actors=[obj])
+    actor_anim.set_position(0, [0, 0, 0])
+    actor_anim.set_position(1, [0, 8, 0])
+    camera_anim.add_child_animation(actor_anim)
+    camera_anim.update_animation(time=0.5)
+
+    npt.assert_equal(len(seen), 1)
+    npt.assert_allclose(seen[0], [2, 0, 0], atol=1e-5)
+    npt.assert_allclose(obj.local.position, (0, 4, 0), atol=1e-5)
+    npt.assert_allclose(camera.local.position, (2, 0, 0), atol=1e-5)
+
+
+def test_camera_animation_without_camera_still_updates_children():
+    obj = make_box()
+    camera_anim = CameraAnimation()
+    actor_anim = Animation(actors=[obj])
+    actor_anim.set_position(0, [0, 0, 0])
+    actor_anim.set_position(1, [0, 8, 0])
+    camera_anim.add_child_animation(actor_anim)
+    camera_anim.update_animation(time=1)
+
+    npt.assert_allclose(obj.local.position, (0, 8, 0), atol=1e-5)
+
+
+def test_scaling_up_from_zero_keeps_the_actor_rotation():
+    obj = make_box()
+    obj.local.rotation = transform.Rotation.from_euler("y", 45, degrees=True).as_quat()
+    expected = np.array(obj.local.rotation)
+    anim = Animation(actors=[obj])
+    anim.set_scale(0, [0, 0, 0])
+    anim.set_scale(1, [1, 1, 1])
+
+    for time in (0, 0.5, 1):
+        anim.update_animation(time=time)
+
+    npt.assert_allclose(obj.local.rotation, expected, atol=1e-4)
+    npt.assert_allclose(obj.local.scale, (1, 1, 1), atol=1e-5)
+
+
+def test_moving_an_actor_between_updates_is_respected():
+    obj = make_box(position=(1, 2, 3))
+    anim = Animation(actors=[obj])
+    anim.set_scale(0, [1, 1, 1])
+    anim.set_scale(1, [2, 2, 2])
+    anim.update_animation(time=0.5)
+
+    obj.local.position = (9, 9, 9)
+    anim.update_animation(time=1)
+
+    npt.assert_allclose(obj.local.position, (9, 9, 9), atol=1e-5)
+    npt.assert_allclose(obj.local.scale, (2, 2, 2), atol=1e-5)
