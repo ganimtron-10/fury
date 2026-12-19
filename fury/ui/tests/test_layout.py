@@ -677,7 +677,8 @@ def test_row_of_texts_keeps_every_longest_word():
 
 
 def test_boxes_without_wrapping_still_shrink_to_nothing():
-    a, b = text_leaf(100, 10, width=fit()), box(60, 10)
+    a = text_leaf(100, 10, width=fit())
+    b = LayoutNode(measure=lambda max_width: (60, 10), width=fit())
     solve(LayoutNode(children=[a, b], width=fixed(30)))
     assert b.rect.width < 60
 
