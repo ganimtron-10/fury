@@ -2653,3 +2653,140 @@ def test_drawing_pencil_hides_when_events_are_disabled():
         assert (render() == baseline).all()
     finally:
         show_m.close()
+
+
+def lit_sphere():
+    return sphere(
+        np.zeros((1, 3)),
+        colors=np.array([[0.5, 0.5, 0.5]]),
+        material="phong",
+        impostor=False,
+    )
+
+
+def test_repeated_snapshots_of_a_scene_are_identical():
+    scene = Scene()
+    scene.add(lit_sphere())
+    children = len(scene.main_scene.children)
+
+    frames = [
+        window.snapshot(scene=scene, fname=None, return_array=True) for _ in range(3)
+    ]
+
+    assert len(scene.main_scene.children) == children
+    np.testing.assert_array_equal(frames[0], frames[1])
+    np.testing.assert_array_equal(frames[0], frames[2])
+
+
+def test_show_manager_close_removes_its_camera_from_the_scene():
+    scene = Scene()
+    scene.add(lit_sphere())
+    children = len(scene.main_scene.children)
+
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(100, 100))
+    camera = show_m.screens[0].camera
+    assert camera in scene.main_scene.children
+    assert len(scene.main_scene.children) == children + 1
+
+    show_m.close()
+    show_m.close()
+    assert camera not in scene.main_scene.children
+    assert len(scene.main_scene.children) == children
+
+
+def test_user_camera_is_not_removed_when_show_manager_closes():
+    scene = Scene()
+    camera = PerspectiveCamera(50)
+    scene.add(camera)
+
+    show_m = ShowManager(
+        scene=scene, camera=camera, window_type="offscreen", size=(100, 100)
+    )
+    show_m.close()
+
+    assert camera in scene.main_scene.children
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_leaves_scene_children_unchanged(tmp_path):
+    scene = Scene()
+    scene.add(lit_sphere())
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+    children = len(scene.main_scene.children)
+    animation = Animation()
+    animation.set_position(0, [0, 0, 0])
+    animation.set_position(1, [1, 0, 0])
+
+    for index in range(2):
+        show_m.record_animation(animation, tmp_path / f"anim{index}.mp4", fps=2)
+
+    assert len(scene.main_scene.children) == children
+    show_m.close()
+
+
+def test_scene_clear_keeps_the_camera_and_its_light():
+    scene = Scene()
+    scene.add(lit_sphere())
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(100, 100))
+    show_m.render()
+    show_m.window.draw()
+    before = show_m.snapshot()[..., :3].mean()
+    camera = show_m.screens[0].camera
+
+    scene.clear()
+    assert camera in scene.main_scene.children
+    assert len(camera.children) == 1
+
+    scene.add(lit_sphere())
+    show_m.render()
+    show_m.window.draw()
+    after = show_m.snapshot()[..., :3].mean()
+
+    assert before > 5
+    np.testing.assert_allclose(after, before, rtol=0.05)
+    show_m.close()
+
+
+def test_resize_keeps_a_view_the_user_set():
+    scene = Scene()
+    scene.add(lit_sphere())
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(200, 200))
+    show_m.render()
+    show_m.window.draw()
+    camera = show_m.screens[0].camera
+    camera.local.position = (50, 0, 0)
+    camera.look_at((0, 0, 0))
+    size_before = (camera.width, camera.height)
+
+    show_m.window.set_logical_size(300, 300)
+    show_m.window.draw()
+
+    np.testing.assert_allclose(camera.world.position, (50, 0, 0), atol=1e-4)
+    assert (camera.width, camera.height) == size_before
+    assert show_m.screens[0].size == (300, 300)
+    show_m.close()
+
+
+def test_resize_still_frames_actors_added_after_the_window():
+    scene = Scene()
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(200, 200))
+    scene.add(lit_sphere())
+    camera = show_m.screens[0].camera
+    initial = np.array(camera.world.position)
+
+    show_m.window.set_logical_size(300, 300)
+    show_m.window.draw()
+
+    assert not np.allclose(camera.world.position, initial)
+    show_m.close()
+
+
+def test_closing_the_canvas_removes_the_show_manager_camera():
+    scene = Scene()
+    scene.add(lit_sphere())
+    children = len(scene.main_scene.children)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(100, 100))
+
+    show_m.window.close()
+
+    assert len(scene.main_scene.children) == children
