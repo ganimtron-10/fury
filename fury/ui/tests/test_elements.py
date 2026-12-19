@@ -2752,8 +2752,48 @@ def test_ui_line_double_slider_2d_visual(recording=False):
     )
 
 
+def _rendered_bounds(element):
+    """Render a UI element alone and return the bounds of what is drawn."""
+    scene = window.Scene(background=(0, 0, 0))
+    show_manager = window.ShowManager(
+        scene=scene, size=(400, 600), window_type="offscreen", pixel_ratio=1
+    )
+    scene.add(element)
+    show_manager.render()
+    show_manager.window.draw()
+    image = show_manager.snapshot()
+    show_manager.close()
+    ys, xs = np.nonzero(image[..., :3].sum(axis=-1))
+    return xs.min(), ys.min(), xs.max(), ys.max()
+
+
+def test_ui_listbox_2d_position_argument_places_the_widget(ui_context):
+    """ListBox2D is drawn from the position it is given."""
+    listbox = ui.ListBox2D(values=list("abcdefgh"), position=(120, 80), size=(100, 200))
+
+    npt.assert_array_equal(listbox.get_position(), (120, 80))
+    left, top, right, bottom = _rendered_bounds(listbox)
+    npt.assert_allclose((left, top), (120, 80), atol=2)
+    npt.assert_allclose((right, bottom), (220, 280), atol=2)
+
+
+def test_ring_slider_2d_center_argument_is_the_ring_center():
+    """RingSlider2D is centered on the center it is given."""
+    slider = ui.RingSlider2D(center=(200, 200))
+
+    npt.assert_allclose(
+        slider.get_position(x_anchor=Anchor.CENTER, y_anchor=Anchor.CENTER),
+        (200, 200),
+    )
+    npt.assert_allclose(
+        slider.track.get_position(x_anchor=Anchor.CENTER, y_anchor=Anchor.CENTER),
+        (200, 200),
+    )
+
+
 def test_ui_ring_slider_2d_visual(recording=False):
     slider = ui.RingSlider2D(
+        center=(54, 54),
         initial_value=45,
         min_value=0,
         max_value=360,
@@ -2826,7 +2866,7 @@ def test_ui_listbox2d_visual(recording=False):
             "Sixth",
         ],
         size=(150, 150),
-        position=(300, 300),
+        position=(0, 0),
     )
 
     event_counter = VisualTest()
