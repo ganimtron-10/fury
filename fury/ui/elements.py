@@ -374,6 +374,7 @@ class TexturedButton2D(Button2D):
         dummy_img = np.zeros((1, 1, 4), dtype=np.uint8)
         self.child = ImageContainer2D(img_path=dummy_img, size=self._dims)
         self._children.append(self.child)
+        self.child.remove_events(self.child.actor)
         self.handle_events(self.child.actor)
 
     def update_visual_state(self):
@@ -554,6 +555,8 @@ class TextButton2D(Button2D):
             vertical_justification="middle",
         )
         self._children.append(self.child)
+        self.child.remove_events(self.child.actor)
+        self.child.background.remove_events(self.child.background.actor)
         self.handle_events(self.child.actor)
         self.handle_events(self.child.background.actor)
 
@@ -4635,7 +4638,6 @@ class TreeNode2D(UI):
             self.title_panel.background,
             self.content_panel.background,
             self.button,
-            self.button.child,
         ):
             element.on_wheel = lambda event: self.on_wheel(event)
 
@@ -5812,7 +5814,6 @@ class Tree2D(UI):
         self.view_offset = 0
         self.scroll_init_position = 0
         self.scroll_step_size = 0
-        self._last_wheel_event = None
         self._drag_offset = None
         self._visible = True
 
@@ -6117,14 +6118,20 @@ class Tree2D(UI):
 
     def left_button_pressed(self, event):
         """
-        Start dragging the Tree2D.
+        Start dragging the Tree2D from its title row.
+
+        A press on any row below the title row does not start a drag.
 
         Parameters
         ----------
         event : PointerEvent
             The pygfx pointer event.
         """
-        self._drag_offset = np.array([event.x, event.y]) - self.get_position()
+        offset = np.array([event.x, event.y]) - self.get_position()
+        if offset[1] > self.base_node.child_height:
+            self._drag_offset = None
+            return
+        self._drag_offset = offset
 
     def left_button_dragged(self, event):
         """
@@ -6184,19 +6191,13 @@ class Tree2D(UI):
         """
         Handle mouse wheel scroll events.
 
-        Scrolls the tree view by one row. ``TexturedButton2D`` registers
-        handlers on its image's actor as well as the image itself, so the
-        same event can arrive twice from a node's button; it is applied only
-        once.
+        Scrolls the tree view by one row.
 
         Parameters
         ----------
         event : WheelEvent
             The pygfx wheel event.
         """
-        if event is self._last_wheel_event:
-            return
-        self._last_wheel_event = event
         if self.scroll_step_size == 0:
             return
 

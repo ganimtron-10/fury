@@ -4062,13 +4062,47 @@ def test_ui_tree2d_drag_moves_tree():
             size=TREE_SIZE,
         )
         scene.add(tree)
-        start = (TREE_POSITION[0] + 200, TREE_POSITION[1] + 37)
+        start = (TREE_POSITION[0] + 200, TREE_POSITION[1] + 10)
 
         _drag_from(show_manager, start, (start[0] + 20, start[1] + 30))
 
         npt.assert_array_almost_equal(
             tree.get_position(), np.array(TREE_POSITION) + (20, 30)
         )
+
+
+@pytest.mark.parametrize("target", ["label", "button", "row", "last_row"])
+def test_ui_tree2d_drag_from_a_row_keeps_tree_in_place(target):
+    """Dragging a row below the title row does not move the tree."""
+    with _expanded_tree() as (show_manager, tree):
+        tree.add_content("Child 0", ui.Rectangle2D(size=(20, 20)))
+        child = tree.get_node("Child 0")
+        if target == "label":
+            start = _label_point(child)
+        elif target == "button":
+            start = _center(child.button)
+        elif target == "row":
+            start = tuple(tree.get_position() + (TREE_SIZE[0] - 40, 60))
+        else:
+            start = tuple(tree.get_position() + (TREE_SIZE[0] - 40, TREE_SIZE[1] - 5))
+        position = tree.get_position().copy()
+
+        _drag_from(show_manager, start, (start[0] + 20, start[1] + 30))
+
+        npt.assert_array_almost_equal(tree.get_position(), position)
+
+
+def test_ui_tree2d_drag_after_a_row_press_still_moves_from_title_row():
+    """A drag from the title row works after a press on a row."""
+    with _expanded_tree() as (show_manager, tree):
+        start = _label_point(tree.get_node("Child 0"))
+        _drag_from(show_manager, start, (start[0] + 20, start[1] + 30))
+        position = tree.get_position().copy()
+        title = (position[0] + TREE_SIZE[0] - 40, position[1] + 10)
+
+        _drag_from(show_manager, title, (title[0] + 20, title[1] + 30))
+
+        npt.assert_array_almost_equal(tree.get_position(), position + (20, 30))
 
 
 def test_ui_treenode2d_standalone_drag_and_size():
@@ -4165,6 +4199,44 @@ def test_ui_tree2d_title_row_stays_while_scrolling():
         npt.assert_allclose(header_pixel, np.array((0.1, 0.3, 0.5)) * 255, atol=3)
 
 
+def _make_button(button_type):
+    """Return a 60x60 TexturedButton2D or TextButton2D at (50, 50)."""
+    if button_type == "textured":
+        return ui.TexturedButton2D(
+            {"default": {"icon": "heart"}}, position=(50, 50), size=(60, 60)
+        )
+    return ui.TextButton2D("Go", position=(50, 50), size=(60, 60))
+
+
+@pytest.mark.parametrize("button_type", ["textured", "text"])
+def test_ui_button2d_one_wheel_event_calls_on_wheel_once(button_type):
+    """One wheel event over a button reaches its wheel callback once."""
+    with _ui_scene() as (show_manager, scene):
+        button = _make_button(button_type)
+        scene.add(button)
+        wheel_steps = []
+        button.on_wheel = lambda event: wheel_steps.append(event.dy)
+
+        _wheel_at(show_manager, *_center(button), dy=100)
+
+        npt.assert_equal(wheel_steps, [100])
+
+
+@pytest.mark.parametrize("button_type", ["textured", "text"])
+def test_ui_button2d_click_and_hover_reach_the_button(button_type):
+    """A click over a button clicks it once, and hovering it marks it hovered."""
+    with _ui_scene() as (show_manager, scene):
+        button = _make_button(button_type)
+        scene.add(button)
+        clicks = []
+        button.on_clicked = lambda clicked: clicks.append(clicked)
+
+        _click_at(show_manager, *_center(button))
+
+        assert button.is_hovered
+        npt.assert_equal(len(clicks), 1)
+
+
 @pytest.mark.parametrize("target", ["label", "button", "background", "scrollbar"])
 def test_ui_tree2d_one_wheel_event_scrolls_one_row(target):
     """One wheel event over any part of the tree scrolls exactly one row."""
@@ -4202,7 +4274,7 @@ def test_ui_tree2d_drag_while_scrolled_keeps_position():
     with _expanded_tree() as (show_manager, tree):
         _wheel_at(show_manager, *(tree.get_position() + (10, 100)), dy=100)
         start = tree.get_position().copy()
-        point = (start[0] + 200, start[1] + 37)
+        point = (start[0] + 200, start[1] + 10)
 
         _drag_from(show_manager, point, (point[0] + 10, point[1] + 15))
 
