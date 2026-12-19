@@ -3670,3 +3670,121 @@ def test_loader_validation_preserves_rendered_content():
         npt.assert_array_equal(show_m.snapshot(), original)
     finally:
         show_m.close()
+
+
+def test_spinbox_children_have_the_laid_out_sizes():
+    """The textbox and buttons really have the sizes the layout gave them."""
+    fetch_viz_icons()
+    spinbox = ui.SpinBox(size=(160, 40), padding=4)
+    npt.assert_array_equal(spinbox.size, (160, 40))
+    npt.assert_array_equal(spinbox.textbox.size, (80, 32))
+    npt.assert_array_equal(spinbox.decrement_button.size, (32, 32))
+    npt.assert_array_equal(spinbox.increment_button.size, (32, 32))
+
+    origin = spinbox.get_position()
+    xs = [
+        int(child.get_position()[0] - origin[0])
+        for child in (
+            spinbox.textbox,
+            spinbox.decrement_button,
+            spinbox.increment_button,
+        )
+    ]
+    assert xs == [4, 88, 124]
+    assert xs[-1] + 32 + 4 == 160
+
+    spinbox.resize((240, 60))
+    npt.assert_array_equal(spinbox.textbox.size, (240 - 4 * 4 - 2 * 52, 52))
+    npt.assert_array_equal(spinbox.increment_button.size, (52, 52))
+
+
+def test_textbox_resize_sets_its_size():
+    """TextBox2D.resize changes the size of the box and keeps its text inside."""
+    textbox = ui.TextBox2D(width=10, height=1)
+    textbox.resize((150, 40))
+    npt.assert_array_equal(textbox.size, (150, 40))
+    textbox.resize((90, 30))
+    npt.assert_array_equal(textbox.size, (90, 30))
+
+
+def test_listbox_slots_fill_the_width_left_by_the_scroll_bar():
+    """Slots sit at the padding and leave a gap for the scroll bar."""
+    listbox = ui.ListBox2D(values=list("ABCDEFGHIJ"), size=(200, 100))
+    pad, slot_height = listbox.padding, listbox.slot_height
+    origin = listbox.get_position()
+    npt.assert_array_equal(listbox.size, (200, 100))
+    assert len(listbox.slots) == (100 - 2 * pad) // slot_height
+    for index, slot in enumerate(listbox.slots):
+        npt.assert_array_equal(slot.size, (200 - 10 - 3 * pad, slot_height))
+        npt.assert_array_equal(
+            slot.get_position() - origin, (pad, pad + index * slot_height)
+        )
+    scroll_bar_x = listbox.scroll_bar.get_position()[0] - origin[0]
+    assert scroll_bar_x == 200 - 10 - pad
+    last_slot = listbox.slots[0]
+    assert (
+        last_slot.get_position()[0] + last_slot.size[0] + pad
+        <= scroll_bar_x + origin[0]
+    )
+
+
+def test_listbox_slots_follow_a_resize_made_by_a_layout():
+    """Growing and shrinking a list in a layout re-fits and re-clicks its slots."""
+    selected = []
+    listbox = ui.ListBox2D(values=list("ABCDEFGHIJ"), size=(200, 100))
+    listbox.on_change = lambda: selected.append(listbox.selected[:])
+    row = ui.Row(listbox, width=ui.grow())
+    listbox.set_layout(width=ui.grow(), height=ui.fixed(200))
+    scene = window.Scene()
+    scene.add(row)
+    show_m = window.ShowManager(
+        scene=scene, size=(400, 300), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        show_m.render()
+        show_m.window.draw()
+        pad, slot_height = listbox.padding, listbox.slot_height
+        scroll_bar_width = listbox.scroll_bar.width
+        assert len(listbox.slots) == (200 - 2 * pad) // slot_height
+        for slot in listbox.slots:
+            assert slot.size[0] == 400 - scroll_bar_width - 3 * pad
+
+        show_m._resize((300, 300))
+        show_m.render()
+        show_m.window.draw()
+        scroll_bar_width = listbox.scroll_bar.width
+        for slot in listbox.slots:
+            assert slot.size[0] == 300 - scroll_bar_width - 3 * pad
+
+        listbox.set_layout(height=ui.fixed(70))
+        show_m.render()
+        show_m.window.draw()
+        assert len(listbox.slots) == (70 - 2 * pad) // slot_height
+        assert all(slot.size[1] == slot_height for slot in listbox.slots)
+
+        slot = listbox.slots[0]
+        x, y = (int(v) for v in slot.get_position() + np.array(slot.size) / 2)
+        target = show_m.renderer.get_pick_info((x, y))["world_object"]
+        for event_type in (window.EventType.POINTER_DOWN, window.EventType.POINTER_UP):
+            event = window.PointerEvent(
+                x=x, y=y, type=event_type, target=target, button=1
+            )
+            show_m.renderer.dispatch_event(event)
+        assert selected == [["A"]]
+    finally:
+        show_m.close()
+
+
+def test_combobox_children_add_up_to_its_size():
+    """The header and menu fill the combobox whatever its size rounds to."""
+    fetch_viz_icons()
+    combobox = ui.ComboBox2D(items=["A", "B", "C"], size=(301, 203))
+    npt.assert_array_equal(combobox.size, (301, 203))
+    selection, button = combobox.selection_box, combobox.drop_down_button
+    menu = combobox.drop_down_menu
+    assert selection.size[0] + button.size[0] == 301
+    assert selection.size[1] == button.size[1]
+    assert selection.size[1] + menu.size[1] == 203
+    origin = combobox.get_position()
+    assert button.get_position()[0] - origin[0] == selection.size[0]
+    assert menu.get_position()[1] - origin[1] == selection.size[1]

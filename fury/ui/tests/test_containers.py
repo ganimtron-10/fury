@@ -1129,3 +1129,62 @@ def test_clean_frames_do_no_layout_work():
     assert solved == []
     assert len(ui.UIContext._dirty_layouts) == 0
     show_m.close()
+
+
+def _accordion(startup_tab_id=1):
+    """Create a three tab accordion at (50, 50)."""
+    return ui.TabUI(
+        position=(50, 50),
+        size=(300, 300),
+        tab_titles=["Tab 1", "Tab 2", "Tab 3"],
+        startup_tab_id=startup_tab_id,
+        tab_bar_pos="accordion",
+    )
+
+
+def _header_ys(tab_ui):
+    """Return the vertical position of every tab header."""
+    return [int(tab.get_position()[1]) for tab in tab_ui.tabs]
+
+
+def test_accordion_headers_follow_the_open_tab():
+    """Only the open tab pushes the headers below it down."""
+    tab_ui = _accordion(startup_tab_id=1)
+    assert _header_ys(tab_ui) == [50, 80, 320]
+
+    tab_ui.select_tab(0)
+    assert _header_ys(tab_ui) == [50, 290, 320]
+    npt.assert_array_equal(tab_ui.tabs[0].content_panel.get_position(), (50, 80))
+
+    tab_ui.select_tab(2)
+    assert _header_ys(tab_ui) == [50, 80, 110]
+    npt.assert_array_equal(tab_ui.tabs[2].content_panel.get_position(), (50, 140))
+
+
+def test_accordion_headers_close_up_when_the_open_tab_is_hidden():
+    """Selecting the open tab again, or collapsing, packs the headers together."""
+    tab_ui = _accordion(startup_tab_id=1)
+    tab_ui.select_tab(1)
+    assert _header_ys(tab_ui) == [50, 80, 110]
+
+    tab_ui.select_tab(1)
+    assert _header_ys(tab_ui) == [50, 80, 320]
+
+    tab_ui.collapse_tab_ui()
+    assert _header_ys(tab_ui) == [50, 80, 110]
+
+
+def test_accordion_moves_as_one_when_dragged():
+    """Dragging a header moves every header and the open content together."""
+    tab_ui = _accordion(startup_tab_id=1)
+    press = window.PointerEvent(
+        x=60, y=60, type=window.EventType.POINTER_DOWN, button=1
+    )
+    drag = window.PointerEvent(
+        x=100, y=130, type=window.EventType.POINTER_MOVE, button=1
+    )
+    tab_ui.left_button_pressed(press)
+    tab_ui.left_button_dragged(drag)
+    npt.assert_array_equal(tab_ui.get_position(), (90, 120))
+    assert _header_ys(tab_ui) == [120, 150, 390]
+    npt.assert_array_equal(tab_ui.tabs[1].get_position(), (90, 150))
