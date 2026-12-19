@@ -17,22 +17,23 @@ the height of wrapped text depends on its final width.
 """
 
 from dataclasses import dataclass, field, fields
-from enum import Enum
+from enum import StrEnum
 import logging
 import math
+import numbers
 
 _INF = math.inf
 _EPSILON = 1e-6
 
 
-class Direction(str, Enum):
+class Direction(StrEnum):
     """Axis along which a container lays out its children."""
 
     ROW = "row"
     COLUMN = "column"
 
 
-class Align(str, Enum):
+class Align(StrEnum):
     """Alignment of children inside a container."""
 
     START = "start"
@@ -42,7 +43,7 @@ class Align(str, Enum):
     SPACE_BETWEEN = "space_between"
 
 
-class Position(str, Enum):
+class Position(StrEnum):
     """How a node takes part in the layout of its parent."""
 
     FLOW = "flow"
@@ -50,7 +51,7 @@ class Position(str, Enum):
     FLOATING = "floating"
 
 
-class _Kind(str, Enum):
+class _Kind(StrEnum):
     """Sizing strategies for one axis."""
 
     FIXED = "fixed"
@@ -210,11 +211,13 @@ def percent(fraction, *, min=0, max=_INF):  # noqa: A002
     """
     Size an axis as a fraction of the parent's content box.
 
-    On the main axis of a container that does not wrap, the gaps are removed
-    first, so two children at ``percent(0.5)`` always fit side by side. In a
-    wrapping row the gaps on a line are only known once lines are broken, so
-    widths there are a fraction of the whole content width, and two children at
-    ``percent(0.5)`` only share a line when there is no gap. A percent height
+    On the main axis of a container that does not wrap, the gaps and the
+    margins of the children are removed first, so two children at
+    ``percent(0.5)`` always fit side by side. In a wrapping row the gaps and
+    margins on a line are only known once lines are broken, so widths there are
+    a fraction of the whole content width minus the child's own margins, and two
+    children at ``percent(0.5)`` only share a line when there is no gap or
+    margin. A percent height
     in a wrapping row whose height is the height of its content (a ``fit``
     height within its bounds, not grown, stretched or shrunk by the parent)
     would make that height depend on itself, so there the child takes the
@@ -290,7 +293,7 @@ class Edges:
         """
         if isinstance(value, Edges):
             return value
-        if isinstance(value, (int, float)):
+        if isinstance(value, numbers.Real):
             sides = (value, value, value, value)
         elif len(value) == 2:
             sides = (value[0], value[1], value[0], value[1])
@@ -934,9 +937,9 @@ def _main_percent_size(child, space, axis):
     child : LayoutNode
         The child.
     space : float
-        Space the fraction applies to: the content size without the line's
-        gaps in a container that does not wrap, and the whole content size in
-        a wrapping row.
+        Space the fraction applies to: the content size without the line's gaps
+        and margins in a container that does not wrap, and the content size
+        without the child's own margins in a wrapping row.
     axis : int
         0 for horizontal and 1 for vertical.
 
@@ -967,7 +970,7 @@ def _wrap_outer_width(child, content):
     float
         The outer width in pixels, with a percent width already resolved.
     """
-    size = _main_percent_size(child, content, 0)
+    size = _main_percent_size(child, content - child.style.margin.total(0), 0)
     if size is None:
         return _outer(child, 0)
     return size + child.style.margin.total(0)
@@ -988,12 +991,17 @@ def _resolve_main_axis(line, content, gap, axis, *, wrap=False):
     axis : int
         0 for horizontal and 1 for vertical.
     wrap : bool, optional
-        If True, percent sizes are a fraction of ``content`` without removing
-        the gaps, so they do not depend on how the lines were broken.
+        If True, percent sizes are a fraction of ``content`` minus the child's
+        own margins, without removing the gaps, so they do not depend on how
+        the lines were broken.
     """
     gaps = gap * max(len(line) - 1, 0)
-    percent_space = content if wrap else content - gaps
+    margins = sum(c.style.margin.total(axis) for c in line)
     for child in line:
+        if wrap:
+            percent_space = content - child.style.margin.total(axis)
+        else:
+            percent_space = content - gaps - margins
         size = _main_percent_size(child, percent_space, axis)
         if size is not None:
             _set_size(child, axis, size)
