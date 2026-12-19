@@ -304,7 +304,8 @@ class TexturedButton2D(Button2D):
     ----------
     states : dict
         A mapping of state names to what the button shows in that state. Each
-        value is either an image file path, or a dictionary describing a Lucide
+        value is either an image file path, a texture that is already loaded
+        (shared as it is), or a dictionary describing a Lucide
         icon: ``{"icon": "heart", "color": "#F43F5E"}``. ``"icon"`` is the icon
         name without extension and ``"color"`` its color, in any form accepted by
         :func:`~fury.colormap.normalize_colors`, defaulting to the Lucide grey.
@@ -333,14 +334,16 @@ class TexturedButton2D(Button2D):
         self.texture_map = self._load_textures(states)
         super().__init__(position=position, size=size, is_toggle=is_toggle)
 
-    def _load_textures(self, states):
+    @staticmethod
+    def _load_textures(states):
         """
         Load state images and icons into PyGfx textures.
 
         Parameters
         ----------
         states : dict
-            Dictionary of state names to image file paths or icon dictionaries.
+            Dictionary of state names to image file paths, icon dictionaries or
+            already loaded Texture objects, which are used as they are.
 
         Returns
         -------
@@ -349,7 +352,9 @@ class TexturedButton2D(Button2D):
         """
         loaded = {}
         for name, state in states.items():
-            if isinstance(state, dict):
+            if isinstance(state, Texture):
+                loaded[name] = state
+            elif isinstance(state, dict):
                 if "icon" not in state:
                     raise ValueError(f"State {name!r} has no 'icon' key: {state!r}.")
                 filled = name in ("selected", "pressed-selected")
@@ -2794,10 +2799,11 @@ class ButtonGroup(UI):
         """Set up this UI component."""
         self.options = {}
         self._label_by_button = {}
+        textures = TexturedButton2D._load_textures(self.button_states)
 
         for label in self.labels:
             button = TexturedButton2D(
-                states=self.button_states,
+                states=textures,
                 size=self.button_size,
                 is_toggle=True,
             )

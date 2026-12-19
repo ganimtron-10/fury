@@ -2930,6 +2930,34 @@ def test_checkbox_toggle_swaps_displayed_texture():
     assert button.child.actor.material.map.texture is selected_tex
 
 
+def test_checkbox_and_radio_options_share_their_icon_textures():
+    """Every option of a group shows the same texture objects, loaded once."""
+    for group in (
+        ui.Checkbox(labels=["a", "b", "c"]),
+        ui.RadioButton(labels=["a", "b", "c"]),
+    ):
+        first = group.options["a"][0].texture_map
+        assert sorted(first) == ["default", "pressed", "pressed-selected", "selected"]
+        for label in ("b", "c"):
+            other = group.options[label][0].texture_map
+            for state in first:
+                assert other[state] is first[state]
+
+
+def test_textured_button_2d_keeps_a_loaded_texture_and_toggles_alone():
+    """A texture passed as a state is used as it is, and buttons toggle alone."""
+    group = ui.Checkbox(labels=["a", "b"])
+    texture_map = group.options["a"][0].texture_map
+    button = ui.TexturedButton2D(texture_map, is_toggle=True)
+    other = ui.TexturedButton2D(texture_map, is_toggle=True)
+
+    button.toggled = True
+
+    assert button.texture_map["default"] is texture_map["default"]
+    assert button.child.actor.material.map.texture is texture_map["selected"]
+    assert other.child.actor.material.map.texture is texture_map["default"]
+
+
 def test_checkbox_initialization():
     """Checkbox builds an option per label with the right initial state."""
     checkbox = ui.Checkbox(
