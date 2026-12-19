@@ -77,8 +77,8 @@ def surface(
         ``{'metalness': 1.0, 'roughness': 0.2}`` for the PBR materials. See
         :func:`fury.material.create_mesh_material` for the supported keys.
     colors : str, tuple, list or ndarray, optional
-        A per-vertex ``(N, 3)``/``(N, 4)`` array of any numeric dtype, or a
-        single color as a hex string, RGB(A) in [0, 1], or RGB(A) in [0, 255].
+        A per-vertex ``(N, 3)``/``(N, 4)`` array of any numeric dtype (values
+        above 1 are read as [0, 255]), or a single color as a hex string, RGB(A) in [0, 1], or RGB(A) in [0, 255].
     texture : str, optional
         Path to the texture image file. For spherical imagery, use
         :func:`texture_on_sphere`.
@@ -90,7 +90,7 @@ def surface(
         be generated based on the `texture_axis`.
     normals : ndarray, shape (N, 3), optional
         The normal vectors for each vertex. If not provided, no normals are
-        stored and the renderer shades each face flat from its geometry.
+        stored and the renderer derives them from the geometry.
     opacity : float, optional
         Takes values from 0 (fully transparent) to 1 (opaque).
 
