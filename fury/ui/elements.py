@@ -3530,6 +3530,7 @@ class ListBox2D(UI):
         self.multiselection = multiselection
         self.last_selection_idx = 0
         self.reverse_scrolling = reverse_scrolling
+        self._visible = True
         super(ListBox2D, self).__init__()
 
         denom = len(self.values) - self.nb_slots
@@ -3708,6 +3709,40 @@ class ListBox2D(UI):
         )
         return self.padding
 
+    @margin.setter
+    def margin(self, value):
+        """
+        Set the list padding under its deprecated name.
+
+        Parameters
+        ----------
+        value : int
+            Space in pixels between the list edges and its content.
+        """
+        warnings.warn(
+            "ListBox2D.margin is deprecated, use ListBox2D.padding instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self.padding = value
+
+    def set_visibility(self, visibility):
+        """
+        Show or hide the list.
+
+        A hidden list stays hidden when it is resized or scrolled.
+
+        Parameters
+        ----------
+        visibility : bool
+            Whether the list is visible.
+        """
+        self._visible = bool(visibility)
+        super().set_visibility(self._visible)
+        if self._visible:
+            self.update()
+            self.update_scrollbar()
+
     def _get_actors(self):
         """
         Get the actors composing this UI component.
@@ -3835,7 +3870,7 @@ class ListBox2D(UI):
             slot = self.slots[i]
             slot.element = choice
             clip_overflow(slot.textblock, self.slot_width)
-            slot.set_visibility(True)
+            slot.set_visibility(self._visible)
             if slot.size[1] != self.slot_height:
                 slot.resize((self.slot_width, self.slot_height))
             if slot.element in self.selected:
@@ -3851,7 +3886,7 @@ class ListBox2D(UI):
 
     def update_scrollbar(self):
         """Change the scroll-bar height when the values change."""
-        self.scroll_bar.set_visibility(True)
+        self.scroll_bar.set_visibility(self._visible)
 
         denom = len(self.values) if len(self.values) > 0 else 1
         new_scrollbar_height = int(
@@ -6495,6 +6530,8 @@ class Card2D(UI):
             (self.body_box, body_size),
         ):
             element.set_layout(width=element_size[0], height=element_size[1])
+        self.title_box.resize(title_size)
+        self.body_box.resize(body_size)
         self.panel.update_layout()
 
     def _update_actors_position(self):
@@ -6785,6 +6822,7 @@ class SpinBox(UI):
 
         self.increment_button.set_layout(width=inner_height, height=inner_height)
         self.decrement_button.set_layout(width=inner_height, height=inner_height)
+        self.panel.set_layout(padding=pad, gap=pad)
         self.panel.resize(size)
         self.panel.update_layout()
 

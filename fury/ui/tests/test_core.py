@@ -926,6 +926,42 @@ def test_text_wraps_to_narrow_layout_width():
     npt.assert_allclose(block.get_text_actor_size()[1], rect.height, atol=1)
 
 
+def test_fixed_size_text_does_not_wrap_in_a_layout():
+    text = "this message is quite a bit wider than its box"
+    free = ui.TextBlock2D(text=text, size=(60, 40))
+    inside = ui.TextBlock2D(text=text, size=(60, 40))
+    box = ui.LayoutBox()
+    box.add(inside)
+    box.update_layout()
+    npt.assert_array_equal(inside.size, (60, 40))
+    npt.assert_allclose(
+        inside.get_text_actor_size(), free.get_text_actor_size(), atol=1
+    )
+
+
+def test_resized_text_follows_the_content_box_when_the_padding_changes():
+    text = "several words that need to wrap in a narrow column"
+    block = ui.TextBlock2D(text=text, size=(100, 200))
+    block.resize((100, 200))
+    block.set_layout(padding=20)
+    assert block.get_text_actor_size()[0] <= 60 + 1
+    block.set_layout(padding=0)
+    assert block.get_text_actor_size()[0] > 60 + 1
+
+
+def test_text_measure_cache_stays_small_and_keeps_measuring():
+    block = ui.TextBlock2D(text="first", dynamic_bbox=True)
+    parent = LayoutNode()
+    parent.add(block._layout_node)
+    first = solve(parent).width
+    for index in range(200):
+        block.message = f"message number {index}"
+        solve(parent)
+    assert len(block._measure_cache) <= 16
+    block.message = "first"
+    assert solve(parent).width == first
+
+
 def test_text_change_marks_layout_dirty():
     block = ui.TextBlock2D(text="a", dynamic_bbox=True)
     parent = LayoutNode()
