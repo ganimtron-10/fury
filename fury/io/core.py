@@ -1,7 +1,10 @@
 """I/O functions for loading and saving images, textures."""
 
+from io import BytesIO
+import logging
 import os
-from urllib.request import urlretrieve
+from urllib.parse import urlparse
+from urllib.request import urlopen
 
 # import warnings
 from PIL import Image
@@ -49,10 +52,11 @@ def load_image_texture(fname, *, size=None, generate_mipmaps=True):
 
     Parameters
     ----------
-    fname : str
+    fname : str or path-like
         Path to image file or URL. Should be png, bmp, jpeg or jpg files.
     size : tuple, optional
-        The display extent (width, height) of the texture.
+        The display extent (width, height) of the texture. By default it is
+        taken from the image.
     generate_mipmaps : bool, optional
         Whether to automatically generate mipmaps when transferring data to the GPU.
 
@@ -63,9 +67,6 @@ def load_image_texture(fname, *, size=None, generate_mipmaps=True):
     """
     image = load_image(fname)
 
-    if size is None:
-        size = image.shape[:2]
-
     return Texture(image, dim=2, size=size, generate_mipmaps=generate_mipmaps)
 
 
@@ -73,9 +74,14 @@ def load_image(filename):
     """
     Load an image from a file or URL.
 
+    Images of mode ``P`` are converted to RGB or RGBA, 16-bit images are
+    returned as native ``uint16`` arrays, 32-bit integer and float images keep
+    their values and one-bit images are returned as ``uint8`` grayscale. Any
+    other mode, such as CMYK or LA, is converted to RGBA.
+
     Parameters
     ----------
-    filename : str
+    filename : str or path-like
         Path to image file or URL. Should be png, bmp, jpeg or jpg files.
 
     Returns
@@ -83,20 +89,19 @@ def load_image(filename):
     ndarray
         Loaded image array.
     """
-    is_url = (filename.lower().startswith("http://")) or (
-        filename.lower().startswith("https://")
-    )
-
-    if is_url:
-        image_name = os.path.basename(filename)
+    filename = os.fspath(filename)
+    if filename.lower().startswith(("http://", "https://")):
+        image_name = os.path.basename(urlparse(filename).path)
 
         if not get_extension(image_name):
             raise OSError(f"{filename} is not a valid image URL")
 
-        urlretrieve(filename, image_name)
-        filename = image_name
+        with urlopen(filename) as response:
+            source = BytesIO(response.read())
+    else:
+        source = filename
 
-    with Image.open(filename) as pil_image:
+    with Image.open(source) as pil_image:
         if pil_image.mode == "P":
             if "transparency" in pil_image.info:
                 pil_image = pil_image.convert("RGBA")
@@ -109,16 +114,18 @@ def load_image(filename):
             raw = pil_image.tobytes("raw", pil_image.mode)
             dtype = ">u2" if pil_image.mode.endswith("B") else "<u2"
             image = np.frombuffer(raw, dtype=dtype)
-            image.reshape(pil_image.size[::-1]).astype("=u2")
+            image = image.reshape(pil_image.size[::-1]).astype("=u2")
+        elif pil_image.mode in ("I", "F"):
+            image = np.asarray(pil_image)
+        elif pil_image.mode == "1":
+            image = np.asarray(pil_image.convert("L"))
         else:
             try:
-                image = pil_image.convert("RGBA")
+                pil_image = pil_image.convert("RGBA")
             except ValueError as err:
                 raise RuntimeError(f"Unknown image mode {pil_image.mode}") from err
             image = np.asarray(pil_image)
 
-    if is_url:
-        os.remove(filename)
     return image
 
 
@@ -212,7 +219,9 @@ def save_image(
     ----------
     arr : ndarray
         Array to save with shape (H, W) or (H, W, 1) or (H, W, 3) or (H, W, 4).
-    filename : str
+        Floating point arrays are rejected, except a 2D array saved as tiff,
+        which is stored as float32. Alpha is dropped, with a warning, when saving to jpeg, jpg or bmp.
+    filename : str or path-like
         Output filename. Should be png, bmp, jpeg, jpg, tiff, or tif file.
     compression_quality : int, optional
         Compression quality for jpeg data. 0 = Low quality, 100 = High quality.
@@ -222,6 +231,9 @@ def save_image(
         Dots per inch (dpi) for saved image.
         Single values are applied as dpi for both dimensions.
     """
+    filename = os.fspath(filename)
+    arr = np.asarray(arr)
+
     if arr.ndim > 3:
         raise OSError("Image Dimensions should be <=3")
 
@@ -236,6 +248,24 @@ def save_image(
         raise OSError(
             f"Impossible to save the file {filename}: Unknown extension {extension}"
         )
+
+    if arr.ndim == 3 and arr.shape[-1] == 1:
+        arr = arr[..., 0]
+    if arr.ndim < 2 or (arr.ndim == 3 and arr.shape[-1] not in (3, 4)):
+        raise ValueError(
+            "Expected an image of shape (H, W), (H, W, 1), (H, W, 3) or "
+            f"(H, W, 4), got {arr.shape}."
+        )
+    if np.issubdtype(arr.dtype, np.floating):
+        if extension not in ("tiff", "tif") or arr.ndim != 2:
+            raise ValueError(
+                f"Cannot save an array of dtype {arr.dtype} to {extension}. "
+                "Convert it to uint8 (0-255) first."
+            )
+        arr = arr.astype(np.float32)
+    if arr.ndim == 3 and arr.shape[-1] == 4 and extension in ("jpeg", "jpg", "bmp"):
+        logging.warning(f"{extension} cannot store alpha, dropping the alpha channel.")
+        arr = arr[..., :3]
 
     im = Image.fromarray(arr)
 
