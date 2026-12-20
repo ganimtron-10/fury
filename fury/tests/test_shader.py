@@ -3,6 +3,7 @@ import math
 import numpy as np
 import pytest
 
+from fury import actor
 from fury.actor import SphGlyph, VectorField
 from fury.actor.curved import (
     Streamlines,
@@ -15,6 +16,8 @@ from fury.lib import MeshPhongShader, load_wgsl
 from fury.material import StreamtubeMaterial
 from fury.primitive import prim_sphere
 from fury.shader import (
+    BillboardShader,
+    BillboardSphereShader,
     LineProjectionComputeShader,
     SphGlyphComputeShader,
     StreamlinesShader,
@@ -229,7 +232,6 @@ def test__StreamtubeBakingShader_setup_and_bindings():
     assert shader["n_lines"] == wobject.n_lines
     assert shader["max_line_length"] == wobject.max_line_length
     assert shader["tube_sides"] == wobject.tube_sides
-    assert math.isclose(shader["tube_radius"], wobject.material.radius)
     assert shader["end_caps"] == 1
     assert shader["color_channels"] == wobject.color_components
 
@@ -240,7 +242,8 @@ def test__StreamtubeBakingShader_setup_and_bindings():
 
     bindings = shader.get_bindings_info(wobject, {}, None)
     assert set(bindings.keys()) == {0}
-    assert set(bindings[0].keys()) == {0, 1, 2, 3, 4, 5, 6, 7, 8}
+    assert set(bindings[0].keys()) == {0, 1, 2, 3, 4, 5, 6, 7, 8, 10}
+    assert bindings[0][10].resource is wobject.material.uniform_buffer
     assert bindings[0][0].resource is wobject.line_buffer
     assert bindings[0][5].resource is wobject.geometry.positions
     assert isinstance(shader.get_code(), str)
@@ -489,3 +492,26 @@ def test_LineProjectionComputeShader_inheritance():
 
     # Should have compute shader type
     assert shader.type == "compute"
+
+
+@pytest.mark.parametrize(
+    "factory, shader_cls",
+    [
+        (lambda n: actor.sphere(np.zeros((n, 3))), BillboardSphereShader),
+        (lambda n: actor.billboard(np.zeros((n, 3))), BillboardShader),
+    ],
+)
+def test_billboard_shaders_are_shared_between_actors_of_different_size(
+    factory, shader_cls
+):
+    """Glyph actors with different counts compile to the same shader."""
+    hashes = {shader_cls(factory(count)).hash for count in (1, 2, 7)}
+    assert len(hashes) == 1
+
+
+def test_streamtube_baking_shader_is_shared_between_radii():
+    """Streamtubes that only differ in radius share one compute shader."""
+    thin = _make_gpu_streamtube()
+    thick = _make_gpu_streamtube()
+    thick.material.radius = 0.9
+    assert _StreamtubeBakingShader(thin).hash == _StreamtubeBakingShader(thick).hash
