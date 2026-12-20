@@ -1,6 +1,7 @@
 """UI core module that describe UI abstract class."""
 
 import abc
+from collections import OrderedDict
 import math
 
 import numpy as np
@@ -26,6 +27,7 @@ from fury.ui.helpers import (
 from fury.ui.layout import LayoutNode, compute_sizes, place
 
 _TEXT_FIT_TOLERANCE = 1
+_TEXT_MEASURE_CACHE_SIZE = 16
 
 
 class UI(object, metaclass=abc.ABCMeta):
@@ -239,7 +241,7 @@ class UI(object, metaclass=abc.ABCMeta):
         node.dirty = False
         compute_sizes(node, available=UIContext.canvas_size)
         if node.resizable and tuple(self.size) != node.rect.size:
-            self.resize(node.rect.size)
+            self._resize_to_layout(node.rect.size)
         place(node, origin=self.get_position())
 
     def _measure_layout(self, max_width):
@@ -269,6 +271,17 @@ class UI(object, metaclass=abc.ABCMeta):
             max(self._layout_natural_size[1] - style.inset(1), 0),
         )
 
+    def _resize_to_layout(self, size):
+        """
+        Resize this component to the size the layout computed.
+
+        Parameters
+        ----------
+        size : (int, int)
+            The computed width and height in pixels.
+        """
+        self.resize(size)
+
     def _apply_layout(self, rect):
         """
         Move and resize this component to its computed rectangle.
@@ -279,7 +292,7 @@ class UI(object, metaclass=abc.ABCMeta):
             The computed position and size.
         """
         if self._layout_node.resizable and tuple(self.size) != rect.size:
-            self.resize(rect.size)
+            self._resize_to_layout(rect.size)
         if self._layout_node.parent is not None:
             self.set_position(rect.position)
         self._layout_applied_size = tuple(int(value) for value in self.size)
@@ -1432,7 +1445,8 @@ class TextBlock2D(UI):
         self._bg_size = size
         self._shadow = False
         self._layout_managed_size = None
-        self._measure_cache = {}
+        self._wrap_box_width = None
+        self._measure_cache = OrderedDict()
 
         if self._bg_size is None and not self.dynamic_bbox:
             raise ValueError("TextBlock size is required as it is not dynamic.")
@@ -1515,8 +1529,33 @@ class TextBlock2D(UI):
             This component, so calls can be chained.
         """
         super().set_layout(**properties)
+        if self._layout_node.parent is None:
+            self._wrap_to_box()
         self._text_changed()
         return self
+
+    def _resize_to_layout(self, size):
+        """
+        Resize the text box to the size the layout computed.
+
+        A fixed-size block does not wrap its text because of a layout, unless
+        :meth:`resize` already made it wrap: then it wraps at the new width.
+
+        Parameters
+        ----------
+        size : (int, int)
+            The computed width and height in pixels.
+        """
+        if self.dynamic_bbox or self._wrap_box_width is not None:
+            self.resize(size)
+        else:
+            self.update_bounding_box(size=size)
+
+    def _wrap_to_box(self):
+        """Wrap the text at the content box of the last size it was resized to."""
+        if self._wrap_box_width is not None:
+            content_width = self._wrap_box_width - self.layout_style.inset(0)
+            self.actor.max_width = max(content_width, 1)
 
     def _measure_layout(self, max_width):
         """
@@ -1552,7 +1591,8 @@ class TextBlock2D(UI):
         Returns
         -------
         (int, int)
-            Size of the text, rounded up to whole pixels.
+            Size of the text, rounded up to whole pixels. The most recent
+            measurements are cached.
         """
         key = (
             self._message,
@@ -1562,12 +1602,16 @@ class TextBlock2D(UI):
             self.italic,
             max_width,
         )
-        if key not in self._measure_cache:
-            previous = self.actor.max_width
-            self.actor.max_width = 0 if max_width is None else max(max_width, 1)
-            width, height = self.get_text_actor_size()
-            self.actor.max_width = previous
-            self._measure_cache[key] = (math.ceil(width), math.ceil(height))
+        if key in self._measure_cache:
+            self._measure_cache.move_to_end(key)
+            return self._measure_cache[key]
+        previous = self.actor.max_width
+        self.actor.max_width = 0 if max_width is None else max(max_width, 1)
+        width, height = self.get_text_actor_size()
+        self.actor.max_width = previous
+        self._measure_cache[key] = (math.ceil(width), math.ceil(height))
+        if len(self._measure_cache) > _TEXT_MEASURE_CACHE_SIZE:
+            self._measure_cache.popitem(last=False)
         return self._measure_cache[key]
 
     def _apply_layout(self, rect):
@@ -1580,15 +1624,15 @@ class TextBlock2D(UI):
             The computed position and size.
         """
         self._layout_managed_size = rect.size
-        content_width = max(rect.width - self.layout_style.inset(0), 1)
-        # Glyph bounds are slightly narrower than the width the text wraps at,
-        # and rounding a box to whole pixels can take one pixel from it. Text
-        # given its natural width must not be limited to that width.
-        natural_width = self._measure_text(None)[0]
-        fits = (
-            self.dynamic_bbox and content_width + _TEXT_FIT_TOLERANCE >= natural_width
-        )
-        self.actor.max_width = 0 if fits else content_width
+        if self.dynamic_bbox:
+            content_width = max(rect.width - self.layout_style.inset(0), 1)
+            # Glyph bounds are slightly narrower than the width the text wraps
+            # at, and rounding a box to whole pixels can take one pixel from
+            # it. Text given its natural width must not be limited to that
+            # width.
+            natural_width = self._measure_text(None)[0]
+            fits = content_width + _TEXT_FIT_TOLERANCE >= natural_width
+            self.actor.max_width = 0 if fits else content_width
         super()._apply_layout(rect)
 
     def _content_inset(self):
@@ -1618,7 +1662,8 @@ class TextBlock2D(UI):
         size : (int, int)
             The new (width, height) in pixels.
         """
-        self.actor.max_width = max(size[0] - self.layout_style.inset(0), 1)
+        self._wrap_box_width = size[0]
+        self._wrap_to_box()
         self.update_bounding_box(size=size)
 
     def _text_changed(self):
