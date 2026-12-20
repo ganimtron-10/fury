@@ -10,6 +10,12 @@ import pytest
 
 from fury import actor, window
 from fury.actor._billboard import _BillboardEllipsoid, _max_ellipsoids_per_chunk
+from fury.actor.tests._helpers import (
+    render_manager,
+    render_snapshot,
+    snapshot_extents,
+    snapshot_mask,
+)
 from fury.lib import MeshPhongMaterial, OrthographicCamera
 from fury.material import BillboardSphereMaterial
 
@@ -540,3 +546,47 @@ def test_translucent_glyphs_use_order_independent_blending(factory, kwargs):
     glyph = factory(np.zeros((1, 3)), **kwargs)
     assert glyph.material.alpha_mode == "weighted_blend"
     assert glyph.material.depth_write is False
+
+
+@pytest.mark.parametrize(
+    "factory, kwargs",
+    [
+        (actor.billboard, {"sizes": 1.0}),
+        (actor.sphere, {"radii": 0.5}),
+        (actor.sphere, {"radii": 0.5, "impostor": False}),
+    ],
+)
+@pytest.mark.parametrize("scale", [(2, 2, 2), (3, 3, 3)])
+def test_glyph_actors_follow_world_scale(factory, kwargs, scale):
+    """Scaling the actor scales billboards and impostors like a mesh."""
+    extents = []
+    for factor in ((1, 1, 1), scale):
+        glyphs = factory(np.zeros((1, 3)), colors=(1, 1, 1), **kwargs)
+        glyphs.local.scale = factor
+        with render_manager(glyphs, width=8) as show_m:
+            mask = snapshot_mask(render_snapshot(show_m))
+        extents.append(snapshot_extents(mask))
+    npt.assert_allclose(extents[1] / extents[0], scale[:2], rtol=0.1)
+
+
+def test_glyph_actors_follow_nonuniform_world_scale():
+    """A billboard stretched along x grows along x only."""
+    glyphs = actor.billboard(np.zeros((1, 3)), colors=(1, 1, 1), sizes=1.0)
+    glyphs.local.scale = (2, 1, 1)
+    with render_manager(glyphs, width=8) as show_m:
+        mask = snapshot_mask(render_snapshot(show_m))
+    width, height = snapshot_extents(mask)
+    assert width == pytest.approx(2 * height, rel=0.1)
+
+
+def test_glyph_actors_follow_parent_group_scale():
+    """Scale inherited from a parent group reaches the impostors."""
+    group = window.Group()
+    group.add(actor.sphere(np.zeros((1, 3)), colors=(1, 1, 1), radii=0.5))
+    group.local.scale = (2, 2, 2)
+    with render_manager(group, width=8) as show_m:
+        mask = snapshot_mask(render_snapshot(show_m))
+    reference = actor.sphere(np.zeros((1, 3)), colors=(1, 1, 1), radii=1.0)
+    with render_manager(reference, width=8) as show_m:
+        expected = snapshot_mask(render_snapshot(show_m))
+    npt.assert_allclose(snapshot_extents(mask), snapshot_extents(expected), atol=2)

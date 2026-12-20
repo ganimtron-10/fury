@@ -21,7 +21,14 @@ fn vs_main(in: VertexInput) -> Varyings {
     let cam_up = vec3<f32>(u_stdinfo.cam_transform_inv[1].xyz);
 
     let raw_size = load_s_normals(billboard_index * 6);
-    let size = raw_size.xy;
+    let world_scale = max(
+        length(u_wobject.world_transform[0].xyz),
+        max(
+            length(u_wobject.world_transform[1].xyz),
+            length(u_wobject.world_transform[2].xyz),
+        ),
+    );
+    let size = raw_size.xy * world_scale;
 
     let billboard_offset = local_pos.x * cam_right * size.x + local_pos.y * cam_up * size.y;
     let world_pos = world_center.xyz + billboard_offset;
