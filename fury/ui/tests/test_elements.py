@@ -2803,6 +2803,22 @@ def test_ui_card2d_properties():
     npt.assert_almost_equal(card.opacity, 0.8)
 
 
+def test_card2d_text_wraps_at_the_card_width():
+    """The title and body wrap inside the card instead of running past it."""
+    fetch_viz_icons()
+    long_text = "this text is far wider than the card it is written on " * 2
+    card = ui.Card2D(
+        image_path=read_viz_icons(fname="play3.png"),
+        title_text=long_text,
+        body_text=long_text,
+        size=(200, 300),
+        padding=10,
+    )
+    card.panel.update_layout()
+    for box in (card.title_box, card.body_box):
+        assert box.get_text_actor_size()[0] <= box.size[0]
+
+
 def test_ui_card2d_resize():
     """Test Card2D resize propagates to internal components."""
     fetch_viz_icons()
@@ -3546,6 +3562,155 @@ def test_list_box_margin_is_deprecated():
     listbox = ui.ListBox2D(values=["a"], size=(100, 100))
     with pytest.warns(DeprecationWarning):
         npt.assert_equal(listbox.margin, listbox.padding)
+
+
+def test_list_box_margin_can_still_be_assigned():
+    """Assigning ListBox2D.margin sets the padding and warns."""
+    listbox = ui.ListBox2D(values=["a"], size=(100, 100))
+    with pytest.warns(DeprecationWarning):
+        listbox.margin = 20
+    npt.assert_equal(listbox.padding, 20)
+
+
+def _all_actors(element):
+    """Return the actors of an element and of all its descendants."""
+    found = list(element.actors)
+    for child in element._children:
+        found.extend(_all_actors(child))
+    return found
+
+
+def _visible_actors(element):
+    """Return the actors of an element and its descendants that are visible."""
+    return [actor for actor in _all_actors(element) if actor.visible]
+
+
+def _draw_in_row(element, size=(400, 300)):
+    """Draw an element that grows inside a row and return the show manager."""
+    row = ui.Row(element, width=ui.grow())
+    element.set_layout(width=ui.grow())
+    scene = window.Scene()
+    scene.add(row)
+    show_m = window.ShowManager(
+        scene=scene, size=size, pixel_ratio=1, window_type="offscreen"
+    )
+    show_m.render()
+    show_m.window.draw()
+    return show_m
+
+
+def test_hidden_list_box_stays_hidden_when_a_layout_resizes_it():
+    """A layout resize must not show the slots or scroll bar of a hidden list."""
+    listbox = ui.ListBox2D(values=list("ABCDEFGHIJ"), size=(200, 100))
+    show_m = _draw_in_row(listbox)
+    try:
+        listbox.set_visibility(False)
+        show_m._resize((600, 300))
+        show_m.render()
+        show_m.window.draw()
+        assert _visible_actors(listbox) == []
+    finally:
+        show_m.close()
+
+
+def test_hidden_file_menu_stays_hidden_when_a_layout_resizes_it(tmp_path):
+    """A hidden FileMenu2D keeps its slots and scroll bar hidden too."""
+    for name in "abcdefghij":
+        (tmp_path / f"{name}.txt").write_text(name)
+    menu = ui.FileMenu2D(directory_path=str(tmp_path), size=(200, 100))
+    show_m = _draw_in_row(menu)
+    try:
+        menu.set_visibility(False)
+        show_m._resize((600, 300))
+        show_m.render()
+        show_m.window.draw()
+        assert _visible_actors(menu) == []
+    finally:
+        show_m.close()
+
+
+def test_list_box_shown_again_hides_its_empty_slots():
+    """Showing a list shows only the slots that hold a value."""
+    listbox = ui.ListBox2D(values=["A", "B"], size=(200, 200))
+    listbox.set_visibility(False)
+    listbox.set_visibility(True)
+    shown = [bool(_visible_actors(slot)) for slot in listbox.slots]
+    assert shown[:2] == [True, True]
+    assert not any(shown[2:])
+    assert not listbox.scroll_bar.actor.visible
+
+
+@pytest.mark.parametrize("height", [76, 77, 80, 200])
+def test_closed_combobox_menu_is_hidden_and_not_clickable(height):
+    """The menu of a closed ComboBox2D stays hidden, whatever its height."""
+    fetch_viz_icons()
+    changes = []
+    combobox = ui.ComboBox2D(
+        items=["A", "B", "C"], position=(100, 100), size=(251, height)
+    )
+    combobox.on_change = changes.append
+    scene = window.Scene()
+    scene.add(combobox)
+    show_m = window.ShowManager(
+        scene=scene, size=(600, 600), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        show_m.render()
+        show_m.window.draw()
+        assert _visible_actors(combobox.drop_down_menu) == []
+
+        slot = combobox.drop_down_menu.slots[0]
+        x, y = (int(v) for v in slot.get_position() + np.array(slot.size) / 2)
+        target = show_m.renderer.get_pick_info((x, y))["world_object"]
+        assert target not in _all_actors(slot)
+        for event_type in (window.EventType.POINTER_DOWN, window.EventType.POINTER_UP):
+            event = window.PointerEvent(
+                x=x, y=y, type=event_type, target=target, button=1
+            )
+            show_m.renderer.dispatch_event(event)
+        assert changes == []
+    finally:
+        show_m.close()
+
+
+def test_combobox_clips_a_long_selection_with_an_ellipsis():
+    """A selection wider than the header is cut with an ellipsis, not wrapped."""
+    fetch_viz_icons()
+    option = "Very Very Very Very Long Option Text Here"
+    combobox = ui.ComboBox2D(
+        items=[option, "B", "C"], position=(50, 50), size=(300, 200)
+    )
+    scene = window.Scene()
+    scene.add(combobox)
+    show_m = window.ShowManager(
+        scene=scene, size=(600, 600), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        show_m.render()
+        show_m.window.draw()
+        combobox.drop_down_menu.select(combobox.drop_down_menu.slots[0])
+        show_m.render()
+        show_m.window.draw()
+        selection_box = combobox.selection_box
+        assert selection_box.message.endswith("...")
+        assert "\n" not in selection_box.message
+        assert selection_box.get_text_actor_size()[0] <= selection_box.size[0]
+    finally:
+        show_m.close()
+
+
+def test_spinbox_follows_a_padding_change_on_resize():
+    """Changing the padding and resizing re-insets the textbox and buttons."""
+    fetch_viz_icons()
+    spinbox = ui.SpinBox(size=(160, 40), padding=4)
+    spinbox.padding = 10
+    spinbox.resize((200, 50))
+    npt.assert_equal((30, 30), spinbox.button_size)
+    npt.assert_equal((200 - 4 * 10 - 2 * 30, 30), spinbox.textbox_size)
+    npt.assert_equal(spinbox.textbox.size, spinbox.textbox_size)
+    offsets = {id(e): off for e, off in spinbox.panel.element_offsets}
+    npt.assert_equal(offsets[id(spinbox.textbox)], (10, 10))
+    npt.assert_equal(offsets[id(spinbox.decrement_button)], (10 + 100 + 10, 10))
 
 
 def test_loader_rendering_message_and_visibility():
