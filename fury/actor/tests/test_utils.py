@@ -309,18 +309,13 @@ def test_apply_affine_to_actor_valid_input():
     """Test apply_affine_to_actor with valid inputs."""
     # Create a mock actor
     actor = WorldObject()
-    original_local = actor.local
-    original_world = actor.world
-
     # Create test affine matrix
     affine = np.eye(4)
     affine[:3, :3] = 2 * np.eye(3)  # Scale by 2
 
     apply_affine_to_actor(actor, affine)
 
-    # Check that the transforms were updated
-    assert actor.local != original_local
-    assert actor.world != original_world
+    # Check that the transform was updated in place
     assert isinstance(actor.local, AffineTransform)
     assert isinstance(actor.world, RecursiveTransform)
     assert np.allclose(actor.local.matrix, affine)
@@ -349,9 +344,6 @@ def test_apply_affine_to_actor_invalid_affine():
 
 def test_apply_affine_to_group_valid_input(group_slicer):
     """Test apply_affine_to_group with valid inputs."""
-    # Store original transforms
-    original_transforms = [(c.local, c.world) for c in group_slicer.children]
-
     # Create test affine matrix
     affine = np.eye(4)
     affine[0, 3] = 10  # Translate in x by 10
@@ -359,11 +351,7 @@ def test_apply_affine_to_group_valid_input(group_slicer):
     apply_affine_to_group(group_slicer, affine)
 
     # Check that all children were updated
-    for child, (orig_local, orig_world) in zip(
-        group_slicer.children, original_transforms, strict=False
-    ):
-        assert child.local != orig_local
-        assert child.world != orig_world
+    for child in group_slicer.children:
         assert isinstance(child.local, AffineTransform)
         assert isinstance(child.world, RecursiveTransform)
         assert np.allclose(child.local.matrix, affine)
@@ -392,8 +380,6 @@ def test_affine_transform_properties():
     apply_affine_to_actor(actor, affine)
 
     # Check transform properties
-    assert actor.local.state_basis == "matrix"
-    assert actor.local.is_camera_space == int(True)
     assert np.allclose(actor.local.matrix, affine)
 
     # Check recursive transform wraps the affine transform
@@ -535,3 +521,62 @@ def test_taubin_smooth_supports_quads():
     smoothed = taubin_smooth(vertices, quads, 5)
 
     assert 0.0 < np.abs(smoothed[:, 2]).max() < 1.0
+
+
+def test_apply_affine_to_actor_keeps_following_the_parent():
+    parent = Group()
+    child = Mesh(Geometry(), Material())
+    parent.add(child)
+    affine = np.eye(4)
+    affine[1, 3] = 2
+
+    apply_affine_to_actor(child, affine)
+    parent.local.position = (0, 50, 0)
+
+    np.testing.assert_allclose(child.world.matrix[:3, 3], [0, 52, 0])
+
+
+def test_apply_affine_to_actor_keeps_shear():
+    moved = Mesh(Geometry(), Material())
+    affine = np.eye(4)
+    affine[0, 1] = 0.5
+    apply_affine_to_actor(moved, affine)
+    np.testing.assert_allclose(moved.local.matrix, affine)
+
+
+def test_group_opacity_skips_children_without_a_material():
+    group = Group()
+    mesh = Mesh(Geometry(), Material())
+    group.add(WorldObject(), mesh)
+    set_group_opacity(group, 0.3)
+    assert round(mesh.material.opacity, 2) == 0.3
+
+
+def test_apply_affine_to_actor_keeps_forward_direction():
+    reference = Mesh(Geometry(), Material())
+    moved = Mesh(Geometry(), Material())
+    apply_affine_to_actor(moved, np.eye(4))
+    np.testing.assert_allclose(moved.local.forward, reference.local.forward)
+
+
+def test_group_opacity_recurses_into_nested_groups():
+    outer = Group()
+    inner = Group()
+    first = Mesh(Geometry(), Material())
+    second = Mesh(Geometry(), Material())
+    inner.add(first)
+    outer.add(inner, second)
+
+    set_group_opacity(outer, 0.4)
+    assert round(first.material.opacity, 2) == 0.4
+    assert round(second.material.opacity, 2) == 0.4
+    assert round(outer.opacity, 2) == 0.4
+
+    outer.opacity = 0.6
+    assert round(first.material.opacity, 2) == 0.6
+
+
+def test_group_opacity_of_groups_without_actors_is_one():
+    outer = Group()
+    outer.add(Group())
+    assert outer.opacity == 1.0

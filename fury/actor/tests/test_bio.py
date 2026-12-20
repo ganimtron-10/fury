@@ -729,3 +729,15 @@ def test_tensor_slicer_fa_tie_chooses_first_eigenvector():
         assert np.max(image[..., 1:3]) == 0
     with render_manager(reference, width=3) as show_m:
         np.testing.assert_allclose(render_snapshot(show_m), image, atol=2)
+
+
+def test_contour_from_label_keeps_the_lowest_label_without_background():
+    data = np.ones((10, 10, 10), dtype=int)
+    data[6:8, 6:8, 6:8] = 2
+
+    contours = contour_from_label(data)
+    assert len(contours.children) == 2
+
+    colors = np.array([[1.0, 0, 0], [0, 1.0, 0]])
+    contours = contour_from_label(data, colors=colors)
+    assert len(contours.children) == 2

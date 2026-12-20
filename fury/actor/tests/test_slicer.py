@@ -1411,3 +1411,28 @@ def test_ellipsoid_slicer_inactive_direction_placeholders(colors):
                 assert image[point[1], point[0], :3].max() <= 5
     for value, original in zip((lengths, orientations, mask), originals, strict=True):
         np.testing.assert_array_equal(value, original)
+
+
+def _slicer_pixels(data):
+    slicer_obj = actor.data_slicer(data)
+    with render_manager(
+        slicer_obj, width=20, position=(4, 4, 30), target=(4, 4, 0)
+    ) as m:
+        return snapshot_mask(render_snapshot(m)).sum()
+
+
+def test_data_slicer_ignores_nan_voxels_in_the_value_range():
+    data = np.random.default_rng(0).random((8, 8, 8))
+    clean = _slicer_pixels(data)
+    data[0, 0, 0] = np.nan
+    assert clean > 0
+    assert _slicer_pixels(data) > 0
+    assert actor.data_slicer(data).children[0].material.clim == pytest.approx(
+        (np.nanmin(data), np.nanmax(data))
+    )
+
+
+def test_data_slicer_renders_constant_volumes():
+    assert _slicer_pixels(np.ones((8, 8, 8))) > 0
+    clim = actor.data_slicer(np.ones((8, 8, 8))).children[0].material.clim
+    assert clim[0] < 1.0 < clim[1]

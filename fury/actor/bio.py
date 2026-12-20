@@ -365,7 +365,8 @@ def contour_from_label(data, *, affine=None, colors=None, opacities=None, iterat
         A group of actors containing the generated contours for each label in the volume
         data.
     """
-    unique_roi_id = np.delete(np.unique(data), 0)
+    unique_roi_id = np.unique(data)
+    unique_roi_id = unique_roi_id[unique_roi_id != 0]
 
     nb_surfaces = len(unique_roi_id)
 
