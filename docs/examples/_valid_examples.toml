@@ -59,6 +59,7 @@ files = [
     "viz_ellipsoids.py",
     "viz_streamtube.py",
     "viz_city_drone_shot.py",
+    "viz_jungle_sim.py",
 ]
 
 [ui]
