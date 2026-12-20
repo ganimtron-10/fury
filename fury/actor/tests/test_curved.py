@@ -146,6 +146,18 @@ def test_streamtube():
     assert r > g and r > b
 
 
+def test_streamtube_gpu_radius_reaches_the_shader():
+    """A thicker tube covers more pixels, so the radius uniform is read."""
+    line = [np.array([[-3.0, 0, 0], [3.0, 0, 0]])]
+    heights = []
+    for radius in (0.1, 0.5):
+        tube = actor.streamtube(line, colors=(1, 0, 0), radius=radius)
+        with render_manager(tube, width=8) as show_m:
+            mask = snapshot_mask(render_snapshot(show_m))
+        heights.append(snapshot_extents(mask)[1])
+    assert heights[1] > 3 * heights[0]
+
+
 def test_streamtube_gpu_geometry_and_buffers():
     """GPU streamtube: geometry, buffers, and material state consistency."""
     lines = [
