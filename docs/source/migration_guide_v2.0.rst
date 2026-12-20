@@ -549,7 +549,7 @@ after ``3.0.0``. Release builds hide warnings by default; call
      - ``gap=...``
    * - ``Checkbox.padding``, ``RadioButton.padding`` (read-only)
      - ``.gap``
-   * - ``ListBox2D.margin`` (read-only)
+   * - ``ListBox2D.margin``
      - ``ListBox2D.padding``
 
 .. code-block:: python
