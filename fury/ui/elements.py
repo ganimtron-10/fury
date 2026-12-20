@@ -52,7 +52,7 @@ from fury.ui.core import (
     TextBlock2D,
 )
 from fury.ui.helpers import clip_overflow
-from fury.ui.layout import Align, Direction, grow, percent
+from fury.ui.layout import Align, Direction, LayoutRect, fixed, grow, percent
 
 TWO_PI = 2.0 * np.pi
 
@@ -583,6 +583,73 @@ class LineSlider2D(Slider2D):
             height = self._length
         return np.array([width, height])
 
+    def resize(self, size):
+        """
+        Change the length of the slider.
+
+        Parameters
+        ----------
+        size : (int, int)
+            Width and height in pixels. Only the dimension along the track is
+            used: the width of a horizontal slider and the height of a
+            vertical one.
+        """
+        along = 0 if self.orientation == "horizontal" else 1
+        self._length = max(int(size[along]), 1)
+        track_size = (
+            (self._length, self._line_width)
+            if self.orientation == "horizontal"
+            else (self._line_width, self._length)
+        )
+        self.track.resize(track_size)
+        self._update_actors_position()
+
+    def _label_overhang(self):
+        """
+        Get how far the value label reaches above the slider.
+
+        Returns
+        -------
+        float
+            Height in pixels the label of a horizontal slider takes above its
+            handle, or 0 for a vertical slider or one without a label.
+        """
+        if self.orientation != "horizontal" or not self.text_template:
+            return 0.0
+        return self.handle.size[1] / 2 + self.text.size[1]
+
+    def _measure_layout(self, max_width):
+        """
+        Report the size of the slider, including its value label, to a layout.
+
+        Parameters
+        ----------
+        max_width : float or None
+            Width available to the slider, or None when unconstrained.
+
+        Returns
+        -------
+        (float, float)
+            Width and height of the slider and the label above it.
+        """
+        width, height = super()._measure_layout(max_width)
+        return width, height + self._label_overhang()
+
+    def _apply_layout(self, rect):
+        """
+        Place the slider below the room its value label takes in the layout.
+
+        Parameters
+        ----------
+        rect : LayoutRect
+            The computed position and size, including the label.
+        """
+        overhang = round(self._label_overhang())
+        track = LayoutRect(
+            rect.x, rect.y + overhang, rect.width, max(rect.height - overhang, 0)
+        )
+        super()._apply_layout(track)
+
     def _update_actors_position(self):
         """Update the position of the track and handle actors."""
         pos = self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
@@ -761,7 +828,7 @@ class PlaybackPanel(UI):
 
         self._progress_bar = LineSlider2D(
             initial_value=0,
-            length=self._width - 330,
+            length=max(self._width - 330, 10),
             line_width=9,
             text_template="",
             shape="disk",
@@ -769,18 +836,32 @@ class PlaybackPanel(UI):
         )
         self._progress_bar.track.color = (1, 0, 0)
 
-        self.panel.add_element(self._play_pause_btn, (10, 10))
-        self.panel.add_element(self._stop_btn, (45, 10))
-        self.panel.add_element(self._loop_btn, (80, 10))
-        self.panel.add_element(self._slow_down_btn, (125, 15))
-        self.panel.add_element(self.speed_text, (157, 15), anchor="center")
-        self.panel.add_element(self._speed_up_btn, (195, 15))
+        self.panel.set_layout(padding=10, gap=10, shrink=0, align_cross=Align.CENTER)
+        self.panel.add(self._play_pause_btn)
+        self.panel.add(self._stop_btn)
+        self.panel.add(self._loop_btn)
+        self.panel.add(self._slow_down_btn, margin=(0, 0, 0, 10))
+        self.panel.add(self.speed_text, width=fixed(30))
+        self.panel.add(self._speed_up_btn)
 
         self._play_pause_btn.on_clicked = self._play_pause_callback
         self._stop_btn.on_clicked = lambda e: self.stop()
         self._loop_btn.on_clicked = self._loop_callback
         self._speed_up_btn.on_clicked = self._speed_up_callback
         self._slow_down_btn.on_clicked = self._slow_down_callback
+        self._row = Row(
+            self.panel,
+            self._progress_bar,
+            self.time_text,
+            width=self._width,
+            height=55,
+            padding=5,
+            gap=10,
+            align_cross=Align.CENTER,
+        )
+        self._progress_bar.set_layout(width=grow(min=10))
+        self._children.append(self._row)
+
         self._progress_bar.on_moving_slider = self._on_progress_change
 
         self.panel.on_left_mouse_button_pressed = self.left_button_pressed
@@ -790,25 +871,23 @@ class PlaybackPanel(UI):
         self.panel.background.on_left_mouse_button_dragged = self.left_button_dragged
 
     def _update_actors_position(self):
-        """Update internal actor positions."""
-        pos = self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
-
-        self.panel.set_position(pos + (5, 5))
-
-        pbar_length = max(self._width - 330, 10.0)
-        self._progress_bar._length = pbar_length
-
-        self._progress_bar.set_position(
-            (pos[0] + 240, pos[1] + 27), x_anchor=Anchor.LEFT, y_anchor=Anchor.CENTER
+        """Move the row that holds the controls together with the panel."""
+        self._row.set_position(
+            self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
         )
 
-        self.time_text.set_position(
-            (pos[0] + 250 + pbar_length, pos[1] + 27),
-            x_anchor=Anchor.LEFT,
-            y_anchor=Anchor.CENTER,
-        )
+    def resize(self, size):
+        """
+        Change the width of the playback panel.
 
-        self._children.extend([self.panel, self._progress_bar, self.time_text])
+        Parameters
+        ----------
+        size : (int, int)
+            Width and height in pixels. The height is fixed, so only the width
+            is used.
+        """
+        self._width = int(size[0])
+        self._row.set_layout(width=self._width)
 
     def _get_actors(self):
         """
@@ -2654,15 +2733,11 @@ class ButtonGroup(UI):
         z_order=0,
     ):
         """Init class instance."""
-        if orientation not in ("vertical", "horizontal"):
-            raise ValueError(
-                f"orientation should be 'vertical' or 'horizontal', "
-                f"got {orientation!r}."
-            )
+        self._check_orientation(orientation)
 
         self.labels = list(labels)
         self._checked_labels = list(checked_labels)
-        self.orientation = orientation
+        self._orientation = orientation
         self._gap = gap
         self._font_size = font_size
         self.font_family = font_family
@@ -2673,7 +2748,7 @@ class ButtonGroup(UI):
         self.button_states = button_states
 
         self.button_size = (int(font_size * 1.2), int(font_size * 1.2))
-        self.button_label_gap = max(12, int(round(font_size * 0.8)))
+        self._button_label_gap = max(12, int(round(font_size * 0.8)))
 
         super(ButtonGroup, self).__init__(position=position, z_order=z_order)
 
@@ -2694,12 +2769,54 @@ class ButtonGroup(UI):
         """
         return _toggle_icon_states("checkbox")
 
+    @staticmethod
+    def _check_orientation(orientation):
+        """
+        Check that an orientation is supported.
+
+        Parameters
+        ----------
+        orientation : str
+            The orientation to check.
+
+        Raises
+        ------
+        ValueError
+            If ``orientation`` is not ``"vertical"`` or ``"horizontal"``.
+        """
+        if orientation not in ("vertical", "horizontal"):
+            raise ValueError(
+                f"orientation should be 'vertical' or 'horizontal', "
+                f"got {orientation!r}."
+            )
+
+    def _direction(self):
+        """
+        Get the layout direction matching the orientation.
+
+        Returns
+        -------
+        Direction
+            ``Direction.COLUMN`` for vertical options, ``Direction.ROW``
+            for horizontal ones.
+        """
+        if self._orientation == "vertical":
+            return Direction.COLUMN
+        return Direction.ROW
+
     def _setup(self):
-        """Set up this UI component."""
+        """
+        Set up this UI component.
+
+        The options are placed by an inner box whose layout node is the only
+        child of this group's node. The group therefore joins the layout tree
+        of any parent it is added to, and is a layout root of its own when it
+        is placed directly in a scene.
+        """
         self.options = {}
         self._label_by_button = {}
+        self._rows = []
 
-        rows = []
         for label in self.labels:
             button = TexturedButton2D(
                 states=self.button_states,
@@ -2723,18 +2840,16 @@ class ButtonGroup(UI):
 
             self.options[label] = (button, text)
             self._label_by_button[id(button)] = label
-            rows.append(
+            self._rows.append(
                 Row(button, text, gap=self.button_label_gap, align_cross=Align.CENTER)
             )
 
-        vertical = self.orientation == "vertical"
         self._box = LayoutBox(
-            children=rows,
-            direction=Direction.COLUMN if vertical else Direction.ROW,
-            gap=self.gap,
+            children=self._rows, direction=self._direction(), gap=self.gap
         )
         self._box.z_order = self.z_order
         self._children.append(self._box)
+        self._layout_node.add(self._box._layout_node)
 
     def _get_actors(self):
         """
@@ -2756,11 +2871,22 @@ class ButtonGroup(UI):
         (int, int)
             Width and height of the UI component in pixels.
         """
-        return self._box.size
+        self.update_layout()
+        return self._layout_node.rect.size
 
     def _update_actors_position(self):
-        """Update the position of the internal actors."""
-        self._box.set_position(self.get_position())
+        """
+        Update the position of the internal actors.
+
+        As a layout root, the group solves its layout again, which also picks
+        up resized buttons and a changed canvas height. Inside a parent
+        layout, the parent solves the tree and the group only moves its box.
+        """
+        if self._layout_node.parent is None:
+            self.mark_layout_dirty()
+            self.update_layout()
+        else:
+            self._box.set_position(self.get_position())
 
     def _handle_button_clicked(self, button):
         """
@@ -2835,6 +2961,75 @@ class ButtonGroup(UI):
             Labels of the options that are currently toggled on.
         """
         return list(self._checked_labels)
+
+    @property
+    def orientation(self):
+        """
+        Get the layout direction of the options.
+
+        Returns
+        -------
+        str
+            ``"vertical"`` or ``"horizontal"``.
+        """
+        return self._orientation
+
+    @orientation.setter
+    def orientation(self, orientation):
+        """
+        Set the layout direction of the options.
+
+        The options are laid out again before the next frame.
+
+        Parameters
+        ----------
+        orientation : str
+            ``"vertical"`` stacks the options from top to bottom and
+            ``"horizontal"`` places them from left to right.
+
+        Raises
+        ------
+        ValueError
+            If ``orientation`` is not ``"vertical"`` or ``"horizontal"``.
+        """
+        self._check_orientation(orientation)
+        self._orientation = orientation
+        self._box.set_layout(direction=self._direction())
+
+    @property
+    def button_label_gap(self):
+        """
+        Get the space between each button and its label.
+
+        Returns
+        -------
+        float
+            Spacing in pixels.
+        """
+        return self._button_label_gap
+
+    @button_label_gap.setter
+    def button_label_gap(self, gap):
+        """
+        Set the space between each button and its label.
+
+        The options are laid out again before the next frame.
+
+        Parameters
+        ----------
+        gap : float
+            Spacing in pixels. Must not be negative.
+
+        Raises
+        ------
+        ValueError
+            If ``gap`` is negative. The group is left unchanged.
+        """
+        if gap < 0:
+            raise ValueError(f"button_label_gap must not be negative, got {gap}.")
+        self._button_label_gap = gap
+        for row in self._rows:
+            row.set_layout(gap=gap)
 
     @property
     def font_size(self):
@@ -3530,6 +3725,7 @@ class ListBox2D(UI):
         self.multiselection = multiselection
         self.last_selection_idx = 0
         self.reverse_scrolling = reverse_scrolling
+        self._visible = True
         super(ListBox2D, self).__init__()
 
         denom = len(self.values) - self.nb_slots
@@ -3561,7 +3757,7 @@ class ListBox2D(UI):
         size = self.panel_size
         font_size = self.font_size
         # Calculating the number of slots.
-        self.nb_slots = int((size[1] - 2 * self.padding) // max(1, self.slot_height))
+        self.nb_slots = self._count_slots(size[1])
 
         # This panel facilitates adding slots at the right position.
         self.panel = Panel2D(size=size, color=(1, 1, 1))
@@ -3629,7 +3825,7 @@ class ListBox2D(UI):
         self.panel_size = np.array(size, dtype=int)
         self.panel.resize(size)
 
-        self.nb_slots = int((size[1] - 2 * self.padding) // max(1, self.slot_height))
+        self.nb_slots = self._count_slots(size[1])
 
         new_scrollbar_width = int(size[0] / 20)
         self._scroll_bar_x = int(size[0] - new_scrollbar_width - self.padding)
@@ -3675,6 +3871,22 @@ class ListBox2D(UI):
         self.update()
         self.update_scrollbar()
 
+    def _count_slots(self, height):
+        """
+        Get how many whole slots fit inside the padding.
+
+        Parameters
+        ----------
+        height : int
+            Height of the list in pixels.
+
+        Returns
+        -------
+        int
+            Number of slots, 0 when the height is not larger than the padding.
+        """
+        return max(0, int((height - 2 * self.padding) // max(1, self.slot_height)))
+
     def _set_slots_layout(self, scroll_bar_width):
         """
         Stack the slots in a column that leaves room for the scroll bar.
@@ -3707,6 +3919,40 @@ class ListBox2D(UI):
             stacklevel=2,
         )
         return self.padding
+
+    @margin.setter
+    def margin(self, value):
+        """
+        Set the list padding under its deprecated name.
+
+        Parameters
+        ----------
+        value : int
+            Space in pixels between the list edges and its content.
+        """
+        warnings.warn(
+            "ListBox2D.margin is deprecated, use ListBox2D.padding instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self.padding = value
+
+    def set_visibility(self, visibility):
+        """
+        Show or hide the list.
+
+        A hidden list stays hidden when it is resized or scrolled.
+
+        Parameters
+        ----------
+        visibility : bool
+            Whether the list is visible.
+        """
+        self._visible = bool(visibility)
+        super().set_visibility(self._visible)
+        if self._visible:
+            self.update()
+            self.update_scrollbar()
 
     def _get_actors(self):
         """
@@ -3835,7 +4081,7 @@ class ListBox2D(UI):
             slot = self.slots[i]
             slot.element = choice
             clip_overflow(slot.textblock, self.slot_width)
-            slot.set_visibility(True)
+            slot.set_visibility(self._visible)
             if slot.size[1] != self.slot_height:
                 slot.resize((self.slot_width, self.slot_height))
             if slot.element in self.selected:
@@ -3851,7 +4097,7 @@ class ListBox2D(UI):
 
     def update_scrollbar(self):
         """Change the scroll-bar height when the values change."""
-        self.scroll_bar.set_visibility(True)
+        self.scroll_bar.set_visibility(self._visible)
 
         denom = len(self.values) if len(self.values) > 0 else 1
         new_scrollbar_height = int(
@@ -4473,6 +4719,10 @@ class TreeNode2D(UI):
         """
         Resize the Tree Node.
 
+        The title keeps its ``child_height``; the content panel takes the
+        remaining height, which is zero when ``size`` is shorter than the
+        title.
+
         Parameters
         ----------
         size : (int, int)
@@ -4483,7 +4733,7 @@ class TreeNode2D(UI):
         width = size[0] - getattr(self, "right_margin", 0)
 
         self.title_panel.resize((size[0], self.child_height))
-        self.content_panel.resize((size[0], size[1] - self.child_height))
+        self.content_panel.resize((size[0], max(size[1] - self.child_height, 0)))
 
         _btn_size = max(int(self.child_height * 0.7), 10)
         _btn_y = (self.child_height - _btn_size) // 2
@@ -4502,7 +4752,7 @@ class TreeNode2D(UI):
         icon_width = self.label_image.size[0] if self.has_icon else 0
         self.label_text.resize(
             (
-                width - self.button.size[0] - icon_width,
+                max(width - self.button.size[0] - icon_width, 0),
                 self.child_height,
             )
         )
@@ -4534,11 +4784,14 @@ class TreeNode2D(UI):
             for child in self._child_nodes:
                 if isinstance(child, TreeNode2D):
                     if recursive:
-                        _child_size = (
+                        _child_width = (
                             size[0]
                             - self.indent
                             - self.child_indent
-                            - getattr(self, "right_margin", 0),
+                            - getattr(self, "right_margin", 0)
+                        )
+                        _child_size = (
+                            max(_child_width, 0),
                             child.children_size() + child.child_height,
                         )
 
@@ -4586,6 +4839,7 @@ class TreeNode2D(UI):
 
         self_size = (self.size[0], self.children_size() + self.child_height)
         self.resize(self_size, recursive=False)
+        self.mark_layout_dirty()
 
         parent = self.parent
         while parent is not None:
@@ -4595,6 +4849,7 @@ class TreeNode2D(UI):
                     parent.children_size() + parent.child_height,
                 )
                 parent.resize(new_size, recursive=False)
+            parent.mark_layout_dirty()
             if hasattr(parent, "on_resize_callback"):
                 parent.on_resize_callback()
             parent = parent.parent
@@ -5192,7 +5447,7 @@ class Tree2D(UI):
         for actor in self.scroll_bar.actors:
             actor.add_event_handler(self.wheel_scroll, EventType.WHEEL)
 
-        self.base_node.on_resize_callback = self.update_scrollbar
+        self.base_node.on_resize_callback = self._on_content_resized
         self.base_node.right_margin = sb_width
         self.base_node.resize(
             (
@@ -5284,7 +5539,7 @@ class Tree2D(UI):
         )
         track_y = int(self.get_position()[1] + self.base_node.child_height)
 
-        visible_height = self.content_size[1] - self.base_node.child_height
+        visible_height = self._visible_height()
         actual_height = self.base_node.children_size()
 
         if actual_height > visible_height:
@@ -5296,9 +5551,25 @@ class Tree2D(UI):
         else:
             self.scroll_bar.set_position((scroll_x, track_y))
 
+    def _visible_height(self):
+        """
+        Get the height available to the nodes below the tree title.
+
+        Returns
+        -------
+        int
+            Visible height in pixels, never negative.
+        """
+        return max(self.content_size[1] - self.base_node.child_height, 0)
+
+    def _on_content_resized(self):
+        """Refresh the scrollbar and reflow the layout after nodes resize."""
+        self.update_scrollbar()
+        self.mark_layout_dirty()
+
     def update_scrollbar(self):
         """Update scrollbar geometry and visibility."""
-        visible_height = self.content_size[1] - self.base_node.child_height
+        visible_height = self._visible_height()
         actual_height = self.base_node.children_size()
 
         if actual_height <= visible_height:
@@ -5314,7 +5585,7 @@ class Tree2D(UI):
             )
 
             denom = visible_height - self.scroll_bar.size[1]
-            if denom == 0:
+            if denom <= 0:
                 denom = 1
             self.scroll_step_size = (actual_height - visible_height) / denom
 
@@ -5451,14 +5722,54 @@ class Tree2D(UI):
 
     def resize(self, size):
         """
-        Resize the Tree Node.
+        Resize the visible area of the tree.
+
+        The width includes the scrollbar. The nodes keep the height of their
+        content, and the scrollbar scrolls them when they are taller than
+        the visible height.
 
         Parameters
         ----------
         size : (int, int)
             New width and height in pixels.
         """
-        self.base_node.resize(size)
+        self.content_size = (int(size[0]), int(size[1]))
+        self.base_node.resize(
+            (
+                self.content_size[0],
+                self.base_node.children_size() + self.base_node.child_height,
+            )
+        )
+        self.update_scrollbar()
+
+    def _apply_layout(self, rect):
+        """
+        Show exactly the area the parent layout gives this tree.
+
+        The layout size is compared with the visible size, not with the
+        content size, so a limit that is lifted stops the scrolling. The
+        nodes are resized only when the width changes, a new height only
+        updates the scrollbar, and the nodes are moved only when the tree
+        moves. A tree without a layout parent keeps its own size.
+
+        Parameters
+        ----------
+        rect : LayoutRect
+            The computed position and size.
+        """
+        if self._layout_node.parent is None:
+            super()._apply_layout(rect)
+            return
+
+        width, height = (int(value) for value in rect.size)
+        if width != self.content_size[0]:
+            self.resize((width, height))
+        elif height != self.content_size[1]:
+            self.content_size = (width, height)
+            self.update_scrollbar()
+        if not np.array_equal(self.get_position(), rect.position):
+            self.set_position(rect.position)
+        self._layout_applied_size = tuple(int(value) for value in self.size)
 
     def add_content(self, node, content, coords=(0.0, 0.0)):
         """
@@ -5483,6 +5794,7 @@ class Tree2D(UI):
             _node.add_element(content, coords)
 
         _node.set_visibility(False)
+        self._on_content_resized()
 
     def select_node(self, node):
         """
@@ -6495,6 +6807,8 @@ class Card2D(UI):
             (self.body_box, body_size),
         ):
             element.set_layout(width=element_size[0], height=element_size[1])
+        self.title_box.resize(title_size)
+        self.body_box.resize(body_size)
         self.panel.update_layout()
 
     def _update_actors_position(self):
@@ -6785,6 +7099,7 @@ class SpinBox(UI):
 
         self.increment_button.set_layout(width=inner_height, height=inner_height)
         self.decrement_button.set_layout(width=inner_height, height=inner_height)
+        self.panel.set_layout(padding=pad, gap=pad)
         self.panel.resize(size)
         self.panel.update_layout()
 

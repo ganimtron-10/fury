@@ -10,7 +10,7 @@ import pytest
 
 from fury import ui, window
 from fury.data import DATA_DIR, fetch_viz_icons, fetch_viz_new_icons, read_viz_icons
-from fury.lib import KeyboardEvent
+from fury.lib import KeyboardEvent, WheelEvent
 from fury.testing import VisualTest
 from fury.ui.helpers import Anchor
 
@@ -356,8 +356,8 @@ def test_playback_panel_layout_and_visibility():
     """Test visibility propagation and sub-component layout."""
     playback = ui.PlaybackPanel()
 
-    assert playback.panel in playback._children
-    assert playback._progress_bar in playback._children
+    assert playback.panel in playback._row._box_children
+    assert playback._progress_bar in playback._row._box_children
 
     playback.set_visibility(False)
     assert playback.panel.actors[0].visible is False
@@ -2803,6 +2803,22 @@ def test_ui_card2d_properties():
     npt.assert_almost_equal(card.opacity, 0.8)
 
 
+def test_card2d_text_wraps_at_the_card_width():
+    """The title and body wrap inside the card instead of running past it."""
+    fetch_viz_icons()
+    long_text = "this text is far wider than the card it is written on " * 2
+    card = ui.Card2D(
+        image_path=read_viz_icons(fname="play3.png"),
+        title_text=long_text,
+        body_text=long_text,
+        size=(200, 300),
+        padding=10,
+    )
+    card.panel.update_layout()
+    for box in (card.title_box, card.body_box):
+        assert box.get_text_actor_size()[0] <= box.size[0]
+
+
 def test_ui_card2d_resize():
     """Test Card2D resize propagates to internal components."""
     fetch_viz_icons()
@@ -3221,6 +3237,301 @@ def test_ui_tree2d_wheel_scrolling_logic():
     npt.assert_equal(tree.view_offset, 0)
 
 
+def _show_offscreen(*elements):
+    """
+    Show elements in an offscreen window and draw one frame.
+
+    Parameters
+    ----------
+    *elements : UI
+        Elements added to the scene.
+
+    Returns
+    -------
+    ShowManager
+        The offscreen show manager.
+    """
+    scene = window.Scene()
+    scene.add(*elements)
+    show_m = window.ShowManager(
+        scene=scene, size=(640, 480), pixel_ratio=1, window_type="offscreen"
+    )
+    show_m.render()
+    show_m.window.draw()
+    return show_m
+
+
+def _click_center(show_m, element):
+    """
+    Press and release the left button on the center of a drawn element.
+
+    Parameters
+    ----------
+    show_m : ShowManager
+        The show manager drawing the element.
+    element : UI
+        The element to click.
+    """
+    x, y = element.get_position()
+    width, height = element.size
+    x, y = int(x + width / 2), int(y + height / 2)
+    target = show_m.renderer.get_pick_info((x, y))["world_object"]
+    assert target is not None, f"Nothing is drawn at ({x}, {y})"
+    for event_type in (window.EventType.POINTER_DOWN, window.EventType.POINTER_UP):
+        event = window.PointerEvent(x=x, y=y, type=event_type, target=target, button=1)
+        show_m.renderer.dispatch_event(event)
+    show_m.render()
+    show_m.window.draw()
+
+
+def _wheel_on(show_m, element):
+    """
+    Send one wheel step through the renderer to the center of an element.
+
+    Parameters
+    ----------
+    show_m : ShowManager
+        The show manager drawing the element.
+    element : UI
+        The element under the wheel.
+    """
+    x, y = element.get_position()
+    width, height = element.size
+    x, y = int(x + width / 2), int(y + height / 2)
+    target = show_m.renderer.get_pick_info((x, y))["world_object"]
+    assert target is not None, f"Nothing is drawn at ({x}, {y})"
+    event = WheelEvent(type="wheel", x=x, y=y, dx=0, dy=1, target=target)
+    show_m.renderer.dispatch_event(event)
+    show_m.render()
+    show_m.window.draw()
+
+
+def test_tree2d_in_column_reflows_on_expand_and_collapse():
+    """Clicking a node's button moves the element below the tree."""
+    tree = ui.elements.Tree2D(
+        structure=[{"A": ["a1", "a2"]}, {"B": []}], tree_name="T", size=(200, 200)
+    )
+    below = ui.Rectangle2D(size=(100, 20))
+    column = ui.Column(tree, below, position=(10, 10), gap=5)
+    show_m = _show_offscreen(column)
+    node = tree.select_node("A")
+    collapsed_y = below.get_position()[1]
+    npt.assert_equal(collapsed_y, tree.get_position()[1] + tree.size[1] + 5)
+
+    _click_center(show_m, node.button)
+    assert node.expanded
+    expanded_y = below.get_position()[1]
+    npt.assert_equal(expanded_y, collapsed_y + 2 * tree.node_height)
+    npt.assert_equal(expanded_y, tree.get_position()[1] + tree.size[1] + 5)
+
+    _click_center(show_m, node.button)
+    assert not node.expanded
+    npt.assert_equal(below.get_position()[1], collapsed_y)
+    show_m.close()
+
+
+@pytest.mark.parametrize("layout_size", [{"height": 10}, {"width": 10, "height": 0}])
+def test_tree2d_layout_size_below_node_size(layout_size):
+    """
+    A layout size smaller than one node is applied without raising.
+
+    Parameters
+    ----------
+    layout_size : dict
+        Layout properties given to the tree.
+    """
+    tree = ui.elements.Tree2D(structure=[{"A": ["a1"]}], tree_name="T")
+    tree.set_layout(**layout_size)
+    column = ui.Column(tree, ui.Rectangle2D(size=(50, 20)), position=(0, 0))
+    show_m = _show_offscreen(column)
+
+    npt.assert_equal(tree.layout_rect.size[1], layout_size["height"])
+    npt.assert_equal(tree.content_size[1], layout_size["height"])
+    npt.assert_equal(tree.base_node.title_panel.size[1], tree.node_height)
+    show_m.close()
+
+
+def test_tree_node2d_resize_below_node_height():
+    """Resizing a node below its title height leaves an empty content panel."""
+    node = ui.elements.TreeNode2D(label="Node", child_height=25)
+    node.resize((200, 10))
+
+    npt.assert_equal(node.content_panel.layout_style.height.value, 0)
+    npt.assert_equal(node.title_panel.size[1], 25)
+
+
+def test_tree2d_applies_a_layout_size_with_scrollbar():
+    """A layout size moves the scrollbar and enables scrolling of the content."""
+    tree = ui.elements.Tree2D(
+        structure=[{"A": [f"a{i}" for i in range(8)]}, {"B": []}], tree_name="T"
+    )
+    tree.set_layout(width=150, height=120)
+    below = ui.Rectangle2D(size=(50, 20))
+    column = ui.Column(tree, below, position=(0, 0), gap=5)
+    show_m = _show_offscreen(column)
+
+    npt.assert_equal(tree.content_size, (150, 120))
+    npt.assert_equal(tree.size[0], 150)
+    scroll_bar_right = tree.scroll_bar.get_position()[0] + tree.scroll_bar.size[0]
+    npt.assert_equal(scroll_bar_right, tree.get_position()[0] + 150)
+    npt.assert_equal(tree.scroll_step_size, 0)
+
+    _click_center(show_m, tree.select_node("A").button)
+    assert tree.scroll_step_size > 0
+    npt.assert_equal(tree.layout_rect.size, (150, 120))
+    npt.assert_equal(below.get_position()[1], 125)
+    scroll_bar_bottom = tree.scroll_bar.get_position()[1] + tree.scroll_bar.size[1]
+    assert scroll_bar_bottom <= tree.get_position()[1] + 120
+
+    node_b = tree.select_node("B")
+    b_y = node_b.get_position()[1]
+    _wheel_on(show_m, node_b.label_text)
+    assert tree.view_offset > 0
+    npt.assert_equal(node_b.get_position()[1], b_y - tree.view_offset)
+    show_m.close()
+
+
+def test_tree2d_width_only_layout_keeps_its_visible_height():
+    """A layout that sets only the width does not make expanded nodes scroll."""
+    tree = ui.elements.Tree2D(
+        structure=[{"A": ["a1", "a2"]}, {"B": []}], tree_name="T", size=(200, 200)
+    )
+    tree.set_layout(width=150)
+    below = ui.Rectangle2D(size=(50, 20))
+    column = ui.Column(tree, below, position=(0, 0), gap=5)
+    show_m = _show_offscreen(column)
+    node_b = tree.select_node("B")
+
+    _click_center(show_m, tree.select_node("A").button)
+    npt.assert_equal(below.get_position()[1], 125 + 5)
+    npt.assert_equal(tree.content_size[1], 125)
+    npt.assert_equal(tree.scroll_step_size, 0)
+
+    b_position = node_b.get_position()
+    _wheel_on(show_m, node_b.label_text)
+    npt.assert_equal(tree.view_offset, 0)
+    npt.assert_array_equal(node_b.get_position(), b_position)
+    show_m.close()
+
+
+def _limited_tree_column(height):
+    """
+    Build a tree whose expanded content is 200 pixels tall inside a Column.
+
+    Parameters
+    ----------
+    height : Sizing or int
+        Height of the Column.
+
+    Returns
+    -------
+    tuple
+        The tree, the Column and the offscreen show manager.
+    """
+    tree = ui.elements.Tree2D(
+        structure=[{"A": []}, {"B": ["b1", "b2", "b3", "b4"]}, {"C": []}],
+        tree_name="T",
+        size=(200, 200),
+    )
+    column = ui.Column(tree, position=(0, 0), height=height)
+    show_m = _show_offscreen(column)
+    _click_center(show_m, tree.select_node("B").button)
+    return tree, column, show_m
+
+
+def _assert_tree_does_not_scroll(show_m, tree):
+    """
+    Check that the whole tree is visible and a wheel step leaves it in place.
+
+    Parameters
+    ----------
+    show_m : ShowManager
+        The show manager drawing the tree.
+    tree : Tree2D
+        The tree under test.
+    """
+    npt.assert_equal(tree.content_size[1], tree.size[1])
+    npt.assert_equal(tree.scroll_step_size, 0)
+    node_c = tree.select_node("C")
+    c_position = node_c.get_position()
+    _wheel_on(show_m, node_c.label_text)
+    npt.assert_equal(tree.view_offset, 0)
+    npt.assert_array_equal(node_c.get_position(), c_position)
+
+
+@pytest.mark.parametrize("height", [None, 120])
+def test_tree2d_solve_with_an_unchanged_rect_keeps_the_nodes(height):
+    """
+    A solve that gives the tree the same rectangle does not resize its nodes.
+
+    Parameters
+    ----------
+    height : int or None
+        Layout height of the tree, or None to fit its content.
+    """
+    tree = ui.elements.Tree2D(
+        structure=[{"A": ["a1", "a2"]}, {"B": []}], tree_name="T", size=(200, 200)
+    )
+    if height is not None:
+        tree.set_layout(height=height)
+    sibling = ui.Rectangle2D(size=(50, 20))
+    column = ui.Column(tree, sibling, position=(0, 0))
+    show_m = _show_offscreen(column)
+    leaf_geometry = tree.select_node("a1").title_panel.background.actor.geometry
+    rect = tree.layout_rect.size
+
+    sibling.set_layout(height=40)
+    show_m.render()
+    show_m.window.draw()
+    npt.assert_equal(sibling.size[1], 40)
+    npt.assert_equal(tree.layout_rect.size, rect)
+    leaf = tree.select_node("a1").title_panel.background.actor
+    assert leaf.geometry is leaf_geometry
+    show_m.close()
+
+
+def test_tree2d_stops_scrolling_when_the_layout_height_is_lifted():
+    """A tree limited by its parent shows everything once the limit is gone."""
+    tree, column, show_m = _limited_tree_column(150)
+    npt.assert_equal(tree.size[1], 200)
+    assert tree.content_size[1] < 200
+    assert tree.scroll_step_size > 0
+
+    column.set_layout(height=ui.fit())
+    show_m.render()
+    show_m.window.draw()
+    _assert_tree_does_not_scroll(show_m, tree)
+    show_m.close()
+
+
+def test_tree2d_stops_scrolling_after_collapsing_below_a_max_height():
+    """Collapsing a node below a maximum layout height removes the scrolling."""
+    tree, _, show_m = _limited_tree_column(ui.fit(max=150))
+    assert tree.scroll_step_size > 0
+
+    _click_center(show_m, tree.select_node("B").button)
+    npt.assert_equal(tree.size[1], 100)
+    _assert_tree_does_not_scroll(show_m, tree)
+    show_m.close()
+
+
+def test_tree2d_add_content_reflows_the_parent_layout():
+    """Content added to an expanded node moves the element below the tree."""
+    tree = ui.elements.Tree2D(structure=[{"A": []}, {"B": []}], tree_name="T")
+    below = ui.Rectangle2D(size=(50, 20))
+    column = ui.Column(tree, below, position=(0, 0), gap=5)
+    show_m = _show_offscreen(column)
+    _click_center(show_m, tree.select_node("A").button)
+    before = below.get_position()[1]
+
+    tree.add_content("A", ui.Rectangle2D(size=(40, 40)), (0, 0))
+    show_m.render()
+    show_m.window.draw()
+    assert below.get_position()[1] > before
+    npt.assert_equal(below.get_position()[1], tree.size[1] + 5)
+    show_m.close()
+
+
 def _click_event():
     """Build a real left-button pointer-down event for triggering handlers."""
     return window.PointerEvent(
@@ -3541,11 +3852,415 @@ def test_button_group_padding_keyword_is_deprecated(widget):
         npt.assert_equal(group.padding, 7)
 
 
+@pytest.fixture
+def default_canvas():
+    """Start from the 800x800 canvas of a fresh session, then restore it."""
+    previous = np.array(ui.UIContext.canvas_size)
+    ui.UIContext.canvas_size = (800, 800)
+    yield
+    ui.UIContext.canvas_size = previous
+
+
+def _show_group(*elements, size):
+    """Open an offscreen window showing the elements and draw one frame."""
+    scene = window.Scene()
+    scene.add(*elements)
+    show_m = window.ShowManager(
+        scene=scene, size=size, pixel_ratio=1, window_type="offscreen"
+    )
+    _draw_group(show_m)
+    return show_m
+
+
+def _draw_group(show_m):
+    """Draw a frame through the real render path, which solves layouts."""
+    show_m.render()
+    show_m.window.draw()
+
+
+def _pointer_click(show_m, element):
+    """Press and release the left button at an element's on-screen center."""
+    x, y = element.get_position(x_anchor=Anchor.CENTER, y_anchor=Anchor.CENTER)
+    x, y = int(x), int(y)
+    target = show_m.renderer.get_pick_info((x, y))["world_object"]
+    for event_type in (window.EventType.POINTER_DOWN, window.EventType.POINTER_UP):
+        event = window.PointerEvent(x=x, y=y, type=event_type, target=target, button=1)
+        show_m.renderer.dispatch_event(event)
+    return target
+
+
+def _option_rect(group, label):
+    """Return the (left, top, right, bottom) bounds of one option row."""
+    button, text = group.options[label]
+    lefts, tops = zip(button.get_position(), text.get_position(), strict=True)
+    rights = (lefts[0] + button.size[0], lefts[1] + text.size[0])
+    bottoms = (tops[0] + button.size[1], tops[1] + text.size[1])
+    return min(lefts), min(tops), max(rights), max(bottoms)
+
+
+@pytest.mark.parametrize("widget", [ui.Checkbox, ui.RadioButton])
+@pytest.mark.parametrize("canvas_height", [600, 1000])
+def test_button_group_click_on_non_800_canvas_fires_on_change(
+    widget, canvas_height, default_canvas
+):
+    """An option is drawn and clickable where it reports to be on any canvas."""
+    group = widget(labels=["A", "B"], position=(40, 40))
+    changes = []
+    group.on_change = lambda changed: changes.append(changed.checked_labels)
+    show_m = _show_group(group, size=(800, canvas_height))
+    try:
+        button = group.options["B"][0]
+        target = _pointer_click(show_m, button)
+
+        assert target is button.child.actor
+        npt.assert_equal(changes, [["B"]])
+        center_y = button.get_position(y_anchor=Anchor.CENTER)[1]
+        npt.assert_allclose(button.child.actor.local.y, canvas_height - center_y)
+    finally:
+        show_m.close()
+
+
+@pytest.mark.parametrize("widget", [ui.Checkbox, ui.RadioButton])
+def test_button_group_click_after_window_resize_fires_on_change(widget, default_canvas):
+    """Resizing the window moves the options' actors with the canvas."""
+    group = widget(labels=["A", "B"], position=(40, 40))
+    changes = []
+    group.on_change = lambda changed: changes.append(changed.checked_labels)
+    show_m = _show_group(group, size=(800, 600))
+    try:
+        show_m.window.set_logical_size(700, 450)
+        _draw_group(show_m)
+        npt.assert_array_equal(show_m.renderer.logical_size, (700, 450))
+
+        npt.assert_array_equal(group.get_position(), (40, 40))
+        button = group.options["A"][0]
+        assert _pointer_click(show_m, button) is button.child.actor
+        npt.assert_equal(changes, [["A"]])
+    finally:
+        show_m.close()
+
+
+@pytest.mark.parametrize("widget", [ui.Checkbox, ui.RadioButton])
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_button_group_gap_spaces_adjacent_options(widget, orientation):
+    """``gap`` is the exact space between two adjacent options."""
+    group = widget(
+        labels=["A", "Bb", "Ccc"], orientation=orientation, gap=25, position=(10, 20)
+    )
+
+    rects = [_option_rect(group, label) for label in group.labels]
+    npt.assert_array_equal(rects[0][:2], (10, 20))
+    for previous, current in zip(rects[:-1], rects[1:], strict=True):
+        if orientation == "vertical":
+            npt.assert_equal(current[0], previous[0])
+            npt.assert_equal(current[1] - previous[3], 25)
+        else:
+            npt.assert_equal(current[1], previous[1])
+            npt.assert_equal(current[0] - previous[2], 25)
+    npt.assert_array_equal(
+        group.size, (rects[-1][2] - 10, max(rect[3] for rect in rects) - 20)
+    )
+
+
+def test_button_group_in_parent_layout_reflows_after_label_change(default_canvas):
+    """A longer label pushes the group's sibling aside on the next frame."""
+    group = ui.Checkbox(labels=["A", "B"], orientation="horizontal")
+    sibling = ui.Rectangle2D(size=(20, 20))
+    row = ui.Row(group, sibling, gap=4, position=(10, 10))
+    show_m = _show_group(row, size=(800, 600))
+    try:
+        group_right = group.get_position()[0] + group.size[0]
+        npt.assert_equal(sibling.get_position()[0], group_right + 4)
+
+        group.options["A"][1].message = "a much longer label for A"
+        _draw_group(show_m)
+
+        new_right = group.get_position()[0] + group.size[0]
+        assert new_right > group_right + 50
+        npt.assert_equal(sibling.get_position()[0], new_right + 4)
+        npt.assert_equal(_option_rect(group, "B")[2], new_right)
+    finally:
+        show_m.close()
+
+
+def test_button_group_in_parent_layout_is_clickable_after_resize(default_canvas):
+    """A group placed by a parent layout stays clickable through a resize."""
+    group = ui.RadioButton(labels=["A", "B"])
+    column = ui.Column(ui.Rectangle2D(size=(50, 30)), group, gap=6, position=(5, 5))
+    changes = []
+    group.on_change = lambda changed: changes.append(changed.checked_labels)
+    show_m = _show_group(column, size=(640, 480))
+    try:
+        npt.assert_array_equal(group.get_position(), (5, 41))
+        assert _pointer_click(show_m, group.options["B"][0])
+        show_m.window.set_logical_size(640, 360)
+        _draw_group(show_m)
+        npt.assert_array_equal(show_m.renderer.logical_size, (640, 360))
+        assert _pointer_click(show_m, group.options["A"][0])
+        npt.assert_equal(changes, [["B"], ["A"]])
+    finally:
+        show_m.close()
+
+
+def test_button_group_orientation_change_relayouts_options(default_canvas):
+    """Changing ``orientation`` re-lays the options out."""
+    group = ui.Checkbox(labels=["A", "B"], gap=8, position=(10, 10))
+    show_m = _show_group(group, size=(400, 300))
+    try:
+        group.orientation = "horizontal"
+        _draw_group(show_m)
+
+        first, second = (_option_rect(group, label) for label in group.labels)
+        npt.assert_equal(second[1], first[1])
+        npt.assert_equal(second[0] - first[2], 8)
+
+        group.orientation = "vertical"
+        _draw_group(show_m)
+        first, second = (_option_rect(group, label) for label in group.labels)
+        npt.assert_equal(second[0], first[0])
+        npt.assert_equal(second[1] - first[3], 8)
+    finally:
+        show_m.close()
+
+    with npt.assert_raises(ValueError):
+        group.orientation = "diagonal"
+
+
+def test_button_group_button_label_gap_change_moves_labels(default_canvas):
+    """Changing ``button_label_gap`` moves every label next to its button."""
+    group = ui.RadioButton(labels=["A", "B"], position=(10, 10))
+    show_m = _show_group(group, size=(400, 300))
+    try:
+        group.button_label_gap = 30
+        _draw_group(show_m)
+
+        npt.assert_equal(group.button_label_gap, 30)
+        for button, text in group.options.values():
+            gap = text.get_position()[0] - (button.get_position()[0] + button.size[0])
+            npt.assert_equal(gap, 30)
+    finally:
+        show_m.close()
+
+
+def test_button_group_negative_button_label_gap_is_rejected():
+    """A negative ``button_label_gap`` raises and leaves the group unchanged."""
+    group = ui.Checkbox(labels=["A", "B"])
+    gap = group.button_label_gap
+
+    with npt.assert_raises(ValueError):
+        group.button_label_gap = -5
+
+    npt.assert_equal(group.button_label_gap, gap)
+    npt.assert_equal([row.layout_style.gap for row in group._rows], [gap, gap])
+
+
+def _pointer_event(show_m, event_type, x, y, target):
+    """Send one left-button pointer event through the renderer."""
+    event = window.PointerEvent(x=x, y=y, type=event_type, target=target, button=1)
+    show_m.renderer.dispatch_event(event)
+
+
+def test_button_group_in_dragged_panel_moves_and_stays_clickable(default_canvas):
+    """Dragging a panel moves a group it laid out, and the options still click."""
+    group = ui.Checkbox(labels=["A", "B"])
+    panel = ui.Panel2D((300, 200), position=(10, 10))
+    panel.set_layout(padding=10)
+    panel.add(group)
+    changes = []
+    group.on_change = lambda changed: changes.append(changed.checked_labels)
+    show_m = _show_group(panel, size=(640, 480))
+    try:
+        npt.assert_array_equal(group.get_position(), (20, 20))
+        start = {
+            label: np.array(button.get_position())
+            for label, (button, _) in group.options.items()
+        }
+
+        target = show_m.renderer.get_pick_info((290, 190))["world_object"]
+        assert target is panel.background.actor
+        _pointer_event(show_m, window.EventType.POINTER_DOWN, 290, 190, target)
+        _pointer_event(show_m, window.EventType.POINTER_MOVE, 380, 260, target)
+        _pointer_event(show_m, window.EventType.POINTER_MOVE, 480, 330, target)
+        _pointer_event(show_m, window.EventType.POINTER_UP, 480, 330, target)
+        _draw_group(show_m)
+
+        npt.assert_array_equal(panel.get_position(), (200, 150))
+        npt.assert_array_equal(group.get_position(), (210, 160))
+        for label, (button, _) in group.options.items():
+            npt.assert_array_equal(button.get_position(), start[label] + (190, 140))
+
+        button = group.options["B"][0]
+        assert _pointer_click(show_m, button) is button.child.actor
+        npt.assert_equal(changes, [["B"]])
+    finally:
+        show_m.close()
+
+
+def test_button_group_resized_button_does_not_overlap_next_option():
+    """A resized option button pushes the next option down on set_position."""
+    group = ui.Checkbox(labels=["A", "B"], gap=10, position=(10, 10))
+    group.options["A"][0].resize((60, 60))
+    group.set_position((10, 10))
+
+    first, second = (_option_rect(group, label) for label in group.labels)
+    npt.assert_equal(first[3] - first[1], 60)
+    npt.assert_equal(second[1] - first[3], 10)
+
+
 def test_list_box_margin_is_deprecated():
     """ListBox2D.margin stays readable under its old name."""
     listbox = ui.ListBox2D(values=["a"], size=(100, 100))
     with pytest.warns(DeprecationWarning):
         npt.assert_equal(listbox.margin, listbox.padding)
+
+
+def test_list_box_margin_can_still_be_assigned():
+    """Assigning ListBox2D.margin sets the padding and warns."""
+    listbox = ui.ListBox2D(values=["a"], size=(100, 100))
+    with pytest.warns(DeprecationWarning):
+        listbox.margin = 20
+    npt.assert_equal(listbox.padding, 20)
+
+
+def _all_actors(element):
+    """Return the actors of an element and of all its descendants."""
+    found = list(element.actors)
+    for child in element._children:
+        found.extend(_all_actors(child))
+    return found
+
+
+def _visible_actors(element):
+    """Return the actors of an element and its descendants that are visible."""
+    return [actor for actor in _all_actors(element) if actor.visible]
+
+
+def _draw_in_row(element, size=(400, 300)):
+    """Draw an element that grows inside a row and return the show manager."""
+    row = ui.Row(element, width=ui.grow())
+    element.set_layout(width=ui.grow())
+    scene = window.Scene()
+    scene.add(row)
+    show_m = window.ShowManager(
+        scene=scene, size=size, pixel_ratio=1, window_type="offscreen"
+    )
+    show_m.render()
+    show_m.window.draw()
+    return show_m
+
+
+def test_hidden_list_box_stays_hidden_when_a_layout_resizes_it():
+    """A layout resize must not show the slots or scroll bar of a hidden list."""
+    listbox = ui.ListBox2D(values=list("ABCDEFGHIJ"), size=(200, 100))
+    show_m = _draw_in_row(listbox)
+    try:
+        listbox.set_visibility(False)
+        show_m._resize((600, 300))
+        show_m.render()
+        show_m.window.draw()
+        assert _visible_actors(listbox) == []
+    finally:
+        show_m.close()
+
+
+def test_hidden_file_menu_stays_hidden_when_a_layout_resizes_it(tmp_path):
+    """A hidden FileMenu2D keeps its slots and scroll bar hidden too."""
+    for name in "abcdefghij":
+        (tmp_path / f"{name}.txt").write_text(name)
+    menu = ui.FileMenu2D(directory_path=str(tmp_path), size=(200, 100))
+    show_m = _draw_in_row(menu)
+    try:
+        menu.set_visibility(False)
+        show_m._resize((600, 300))
+        show_m.render()
+        show_m.window.draw()
+        assert _visible_actors(menu) == []
+    finally:
+        show_m.close()
+
+
+def test_list_box_shown_again_hides_its_empty_slots():
+    """Showing a list shows only the slots that hold a value."""
+    listbox = ui.ListBox2D(values=["A", "B"], size=(200, 200))
+    listbox.set_visibility(False)
+    listbox.set_visibility(True)
+    shown = [bool(_visible_actors(slot)) for slot in listbox.slots]
+    assert shown[:2] == [True, True]
+    assert not any(shown[2:])
+    assert not listbox.scroll_bar.actor.visible
+
+
+@pytest.mark.parametrize("height", [76, 77, 80, 200])
+def test_closed_combobox_menu_is_hidden_and_not_clickable(height):
+    """The menu of a closed ComboBox2D stays hidden, whatever its height."""
+    fetch_viz_icons()
+    changes = []
+    combobox = ui.ComboBox2D(
+        items=["A", "B", "C"], position=(100, 100), size=(251, height)
+    )
+    combobox.on_change = changes.append
+    scene = window.Scene()
+    scene.add(combobox)
+    show_m = window.ShowManager(
+        scene=scene, size=(600, 600), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        show_m.render()
+        show_m.window.draw()
+        assert _visible_actors(combobox.drop_down_menu) == []
+
+        slot = combobox.drop_down_menu.slots[0]
+        x, y = (int(v) for v in slot.get_position() + np.array(slot.size) / 2)
+        target = show_m.renderer.get_pick_info((x, y))["world_object"]
+        assert target not in _all_actors(slot)
+        for event_type in (window.EventType.POINTER_DOWN, window.EventType.POINTER_UP):
+            event = window.PointerEvent(
+                x=x, y=y, type=event_type, target=target, button=1
+            )
+            show_m.renderer.dispatch_event(event)
+        assert changes == []
+    finally:
+        show_m.close()
+
+
+def test_combobox_clips_a_long_selection_with_an_ellipsis():
+    """A selection wider than the header is cut with an ellipsis, not wrapped."""
+    fetch_viz_icons()
+    option = "Very Very Very Very Long Option Text Here"
+    combobox = ui.ComboBox2D(
+        items=[option, "B", "C"], position=(50, 50), size=(300, 200)
+    )
+    scene = window.Scene()
+    scene.add(combobox)
+    show_m = window.ShowManager(
+        scene=scene, size=(600, 600), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        show_m.render()
+        show_m.window.draw()
+        combobox.drop_down_menu.select(combobox.drop_down_menu.slots[0])
+        show_m.render()
+        show_m.window.draw()
+        selection_box = combobox.selection_box
+        assert selection_box.message.endswith("...")
+        assert "\n" not in selection_box.message
+        assert selection_box.get_text_actor_size()[0] <= selection_box.size[0]
+    finally:
+        show_m.close()
+
+
+def test_spinbox_follows_a_padding_change_on_resize():
+    """Changing the padding and resizing re-insets the textbox and buttons."""
+    fetch_viz_icons()
+    spinbox = ui.SpinBox(size=(160, 40), padding=4)
+    spinbox.padding = 10
+    spinbox.resize((200, 50))
+    npt.assert_equal((30, 30), spinbox.button_size)
+    npt.assert_equal((200 - 4 * 10 - 2 * 30, 30), spinbox.textbox_size)
+    npt.assert_equal(spinbox.textbox.size, spinbox.textbox_size)
+    offsets = {id(e): off for e, off in spinbox.panel.element_offsets}
+    npt.assert_equal(offsets[id(spinbox.textbox)], (10, 10))
+    npt.assert_equal(offsets[id(spinbox.decrement_button)], (10 + 100 + 10, 10))
 
 
 def test_loader_rendering_message_and_visibility():
@@ -3670,3 +4385,293 @@ def test_loader_validation_preserves_rendered_content():
         npt.assert_array_equal(show_m.snapshot(), original)
     finally:
         show_m.close()
+
+
+def test_spinbox_children_have_the_laid_out_sizes():
+    """The textbox and buttons really have the sizes the layout gave them."""
+    fetch_viz_icons()
+    spinbox = ui.SpinBox(size=(160, 40), padding=4)
+    npt.assert_array_equal(spinbox.size, (160, 40))
+    npt.assert_array_equal(spinbox.textbox.size, (80, 32))
+    npt.assert_array_equal(spinbox.decrement_button.size, (32, 32))
+    npt.assert_array_equal(spinbox.increment_button.size, (32, 32))
+
+    origin = spinbox.get_position()
+    xs = [
+        int(child.get_position()[0] - origin[0])
+        for child in (
+            spinbox.textbox,
+            spinbox.decrement_button,
+            spinbox.increment_button,
+        )
+    ]
+    assert xs == [4, 88, 124]
+
+    spinbox.resize((240, 60))
+    npt.assert_array_equal(spinbox.textbox.size, (240 - 4 * 4 - 2 * 52, 52))
+    npt.assert_array_equal(spinbox.increment_button.size, (52, 52))
+
+
+def test_textbox_resize_sets_its_size():
+    """TextBox2D.resize changes the size of the box."""
+    textbox = ui.TextBox2D(width=10, height=1)
+    textbox.resize((150, 40))
+    npt.assert_array_equal(textbox.size, (150, 40))
+    textbox.resize((90, 30))
+    npt.assert_array_equal(textbox.size, (90, 30))
+
+
+def test_listbox_slots_fill_the_width_left_by_the_scroll_bar():
+    """Slots sit at the padding and leave a gap for the scroll bar."""
+    listbox = ui.ListBox2D(values=list("ABCDEFGHIJ"), size=(200, 100))
+    pad, slot_height = listbox.padding, listbox.slot_height
+    origin = listbox.get_position()
+    npt.assert_array_equal(listbox.size, (200, 100))
+    assert len(listbox.slots) == (100 - 2 * pad) // slot_height
+    for index, slot in enumerate(listbox.slots):
+        npt.assert_array_equal(slot.size, (200 - 10 - 3 * pad, slot_height))
+        npt.assert_array_equal(
+            slot.get_position() - origin, (pad, pad + index * slot_height)
+        )
+    scroll_bar_x = listbox.scroll_bar.get_position()[0] - origin[0]
+    assert scroll_bar_x == 200 - 10 - pad
+    last_slot = listbox.slots[-1]
+    assert last_slot.get_position()[1] - origin[1] + slot_height + pad <= 100
+
+
+def test_listbox_slots_follow_a_resize_made_by_a_layout():
+    """Growing and shrinking a list in a layout re-fits and re-clicks its slots."""
+    selected = []
+    listbox = ui.ListBox2D(values=list("ABCDEFGHIJ"), size=(200, 100))
+    listbox.on_change = lambda: selected.append(listbox.selected[:])
+    row = ui.Row(listbox, width=ui.grow())
+    listbox.set_layout(width=ui.grow(), height=ui.fixed(200))
+    scene = window.Scene()
+    scene.add(row)
+    show_m = window.ShowManager(
+        scene=scene, size=(400, 300), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        show_m.render()
+        show_m.window.draw()
+        pad, slot_height = listbox.padding, listbox.slot_height
+        assert listbox.scroll_bar.width == 400 // 20
+        assert len(listbox.slots) == (200 - 2 * pad) // slot_height
+        for slot in listbox.slots:
+            assert slot.size[0] == 400 - 400 // 20 - 3 * pad
+
+        show_m._resize((300, 300))
+        show_m.render()
+        show_m.window.draw()
+        assert listbox.scroll_bar.width == 300 // 20
+        for slot in listbox.slots:
+            assert slot.size[0] == 300 - 300 // 20 - 3 * pad
+
+        listbox.set_layout(height=ui.fixed(70))
+        show_m.render()
+        show_m.window.draw()
+        assert len(listbox.slots) == (70 - 2 * pad) // slot_height
+        assert all(slot.size[1] == slot_height for slot in listbox.slots)
+
+        slot = listbox.slots[0]
+        x, y = (int(v) for v in slot.get_position() + np.array(slot.size) / 2)
+        target = show_m.renderer.get_pick_info((x, y))["world_object"]
+        for event_type in (window.EventType.POINTER_DOWN, window.EventType.POINTER_UP):
+            event = window.PointerEvent(
+                x=x, y=y, type=event_type, target=target, button=1
+            )
+            show_m.renderer.dispatch_event(event)
+        assert selected == [["A"]]
+    finally:
+        show_m.close()
+
+
+def test_combobox_children_add_up_to_its_size():
+    """The header and menu fill the combobox whatever its size rounds to."""
+    fetch_viz_icons()
+    combobox = ui.ComboBox2D(items=["A", "B", "C"], size=(301, 203))
+    npt.assert_array_equal(combobox.size, (301, 203))
+    selection, button = combobox.selection_box, combobox.drop_down_button
+    menu = combobox.drop_down_menu
+    assert selection.size[0] + button.size[0] == 301
+    assert selection.size[1] == button.size[1]
+    assert selection.size[1] + menu.size[1] == 203
+    origin = combobox.get_position()
+    assert button.get_position()[0] - origin[0] == selection.size[0]
+    assert menu.get_position()[1] - origin[1] == selection.size[1]
+
+
+def test_line_slider_label_is_part_of_its_layout_size():
+    """In a column the value label of a slider stays clear of the widget above."""
+    above = ui.Rectangle2D(size=(100, 20))
+    slider = ui.LineSlider2D(length=120)
+    column = ui.Column(above, slider, position=(10, 10))
+    column.update_layout()
+    above_bottom = above.get_position()[1] + above.size[1]
+    label_top = slider.text.get_position(Anchor.LEFT, Anchor.TOP)[1]
+    assert label_top >= above_bottom - 1
+    assert slider.track.get_position(Anchor.LEFT, Anchor.TOP)[1] > above_bottom
+    npt.assert_array_equal(slider.size, (120, 20))
+
+
+def test_line_slider_without_label_takes_no_extra_room():
+    """A slider with an empty template is as tall as its handle in a layout."""
+    above = ui.Rectangle2D(size=(100, 20))
+    slider = ui.LineSlider2D(length=120, text_template="")
+    column = ui.Column(above, slider, position=(10, 10))
+    column.update_layout()
+    assert slider.get_position(Anchor.LEFT, Anchor.TOP)[1] == 30
+    assert column.size[1] == 40
+
+
+def test_line_slider_grows_with_its_layout():
+    """A growing slider takes the width the layout gives it and keeps its value."""
+    slider = ui.LineSlider2D(length=100, initial_value=25, min_value=0, max_value=100)
+    row = ui.Row(slider, width=500, padding=10, position=(0, 0))
+    slider.set_layout(width=ui.grow())
+    row.update_layout()
+    npt.assert_array_equal(slider.size, (480, 20))
+    npt.assert_array_equal(slider.track.size, (480, 5))
+    left = slider.track.get_position(Anchor.LEFT, Anchor.CENTER)[0]
+    handle_x = slider.handle.get_position(Anchor.CENTER, Anchor.CENTER)[0]
+    npt.assert_allclose(handle_x - left, 0.25 * 480)
+    npt.assert_allclose(slider.value, 25)
+
+
+def test_line_slider_resize_changes_the_length_along_the_track():
+    """Horizontal sliders follow the width and vertical sliders the height."""
+    horizontal = ui.LineSlider2D(length=100)
+    horizontal.resize((300, 7))
+    npt.assert_array_equal(horizontal.size, (300, 20))
+    vertical = ui.LineSlider2D(length=100, orientation="vertical")
+    vertical.resize((7, 250))
+    npt.assert_array_equal(vertical.size, (20, 250))
+    npt.assert_array_equal(vertical.track.size, (5, 250))
+
+
+def _playback_edges(playback):
+    """Return the left and right edge of the panel, progress bar and time."""
+    origin = playback.get_position()[0]
+    edges = []
+    for element in (playback.panel, playback._progress_bar, playback.time_text):
+        left = element.get_position(Anchor.LEFT, Anchor.TOP)[0] - origin
+        edges.append((left, left + element.size[0]))
+    return edges
+
+
+def test_playback_panel_lays_out_its_controls_in_a_row():
+    """The controls, progress bar and time sit side by side inside the width."""
+    fetch_viz_icons()
+    playback = ui.PlaybackPanel(width=900, position=(30, 40))
+    playback._row.update_layout()
+    (panel, bar, time_text) = _playback_edges(playback)
+
+    npt.assert_array_equal(playback.panel.size, (220, 45))
+    assert panel[0] == 5
+    assert bar[0] == panel[1] + 10
+    assert time_text[0] == bar[1] + 10
+    assert time_text[1] <= 900 - 5
+    assert time_text[1] + 5 + 10 > 900 - 20
+    npt.assert_array_equal(playback.size, (900, 55))
+
+    buttons = [
+        playback._play_pause_btn,
+        playback._stop_btn,
+        playback._loop_btn,
+        playback._slow_down_btn,
+        playback.speed_text,
+        playback._speed_up_btn,
+    ]
+    lefts = [b.get_position(Anchor.LEFT, Anchor.TOP)[0] for b in buttons]
+    assert lefts == sorted(lefts)
+    assert lefts[0] >= playback.panel.get_position()[0]
+    assert (
+        buttons[-1].get_position(Anchor.LEFT, Anchor.TOP)[0] + buttons[-1].size[0]
+        <= playback.panel.get_position()[0] + 220
+    )
+
+
+def test_playback_panel_progress_bar_grows_with_the_width():
+    """Resizing the panel gives the extra width to the progress bar."""
+    fetch_viz_icons()
+    playback = ui.PlaybackPanel(width=600)
+    playback._row.update_layout()
+    narrow = playback._progress_bar.size[0]
+    playback.resize((800, 55))
+    playback._row.update_layout()
+    assert playback._progress_bar.size[0] == narrow + 200
+    npt.assert_array_equal(playback.size, (800, 55))
+    (_, _, time_text) = _playback_edges(playback)
+    assert time_text[1] <= 800 - 5
+
+
+def test_playback_panel_moves_as_one():
+    """Moving the panel moves the controls, the bar and the time together."""
+    fetch_viz_icons()
+    playback = ui.PlaybackPanel(width=700, position=(0, 0))
+    playback._row.update_layout()
+    before = _playback_edges(playback)
+    children = len(playback._children)
+    for position in ((120, 80), (10, 10), (120, 80)):
+        playback.set_position(position)
+    playback._row.update_layout()
+    assert _playback_edges(playback) == before
+    assert len(playback._children) == children
+    npt.assert_array_equal(playback.panel.get_position(), (125, 85))
+
+
+def test_playback_panel_keeps_its_buttons_together_when_narrow():
+    """A narrow panel squeezes the bar, not the panel that holds the buttons."""
+    fetch_viz_icons()
+    wide = ui.PlaybackPanel(width=700)
+    narrow = ui.PlaybackPanel(width=300)
+    for playback in (wide, narrow):
+        playback._row.update_layout()
+    assert narrow.panel.size[0] == wide.panel.size[0]
+
+
+def test_listbox_2d_slot_geometry():
+    """Slots are stacked inside the padding and leave room for the scroll bar."""
+    listbox = ui.ListBox2D(values=[f"Item {i}" for i in range(30)], size=(200, 300))
+    listbox.set_position((10, 20))
+    pad = listbox.padding
+    scroll_bar_width = int(200 / 20)
+    slot_width = 200 - scroll_bar_width - 3 * pad
+    npt.assert_equal(listbox.slot_width, slot_width)
+    npt.assert_equal(listbox.nb_slots, (300 - 2 * pad) // listbox.slot_height)
+    for index, slot in enumerate(listbox.slots):
+        npt.assert_array_equal(
+            slot.get_position(), (10 + pad, 20 + pad + index * listbox.slot_height)
+        )
+        npt.assert_array_equal(slot.size, (slot_width, listbox.slot_height))
+    scroll_bar_x = listbox.scroll_bar.get_position()[0]
+    npt.assert_equal(scroll_bar_x, 10 + 200 - scroll_bar_width - pad)
+    npt.assert_equal(scroll_bar_x - (10 + pad + slot_width), pad)
+
+
+def test_listbox_2d_shrinks_slots_on_resize():
+    listbox = ui.ListBox2D(values=[f"Item {i}" for i in range(30)], size=(100, 300))
+    listbox.resize((100, 100))
+    npt.assert_equal(listbox.nb_slots, (100 - 2 * listbox.padding) // 28)
+    npt.assert_equal(len(listbox.slots), listbox.nb_slots)
+    npt.assert_equal([slot.element for slot in listbox.slots], ["Item 0", "Item 1"])
+
+
+def test_listbox_2d_smaller_than_its_padding_has_no_slots():
+    listbox = ui.ListBox2D(values=list("abc"), size=(100, 5))
+    npt.assert_equal(listbox.nb_slots, 0)
+    npt.assert_equal(listbox.slots, [])
+    listbox.resize((100, 15))
+    npt.assert_equal(listbox.slots, [])
+    listbox.resize((100, 100))
+    npt.assert_equal(len(listbox.slots), 2)
+    npt.assert_equal(listbox.slots[0].element, "a")
+
+
+def test_button_2d_registers_its_child_once():
+    button = ui.TextButton2D(label="Go", size=(80, 30))
+    actors = [button.actors for _ in range(3)]
+    assert actors == [[], [], []]
+    assert button._children == [button.child]
+    button.z_order = 4
+    assert button.child.z_order == 4

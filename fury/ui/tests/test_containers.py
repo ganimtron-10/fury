@@ -4,6 +4,7 @@ from os.path import join as pjoin
 
 import numpy as np
 import numpy.testing as npt
+import pytest
 
 from fury import ui, window
 from fury.data import DATA_DIR
@@ -1056,7 +1057,7 @@ def test_panel_border_insets_content():
 
 
 def test_non_resizable_widget_keeps_its_size_when_asked_to_grow():
-    slider = ui.LineSlider2D(length=100)
+    slider = ui.RingSlider2D()
     natural = tuple(slider.size)
     row = ui.Row(slider, width=500)
     slider.set_layout(width=ui.grow())
@@ -1116,16 +1117,256 @@ def test_layout_inside_a_widget_is_solved_by_the_render_loop():
     show_m.close()
 
 
+class _RecordingBlock(ui.Rectangle2D):
+    """A rectangle that records every layout rectangle it is given."""
+
+    def __init__(self, size=(40, 20)):
+        self.applied = []
+        super().__init__(size=size)
+
+    def _apply_layout(self, rect):
+        self.applied.append(rect)
+        super()._apply_layout(rect)
+
+
+class _CrossLinked(ui.LayoutBox):
+    """A box that queues its partner's layout each time it is solved."""
+
+    def __init__(self):
+        self.partner = None
+        self.solves = 0
+        super().__init__()
+
+    def update_layout(self):
+        self.solves += 1
+        super().update_layout()
+        if self.partner is not None:
+            ui.UIContext.request_layout(self.partner)
+
+
+def _offscreen(*elements, size=(800, 600)):
+    """Open an offscreen window showing the elements."""
+    scene = window.Scene()
+    scene.add(*elements)
+    return scene, window.ShowManager(scene=scene, size=size, window_type="offscreen")
+
+
 def test_clean_frames_do_no_layout_work():
     """After a layout has been solved a frame must not solve it again."""
-    row = ui.Row(_block(), padding=3)
-    scene = window.Scene()
-    scene.add(row)
-    show_m = window.ShowManager(scene=scene, size=(200, 200), window_type="offscreen")
+    block = _RecordingBlock()
+    row = ui.Row(block, padding=3)
+    scene, show_m = _offscreen(row)
     show_m._draw_function()
-    solved = []
-    row._layout_node.apply = lambda rect: solved.append(rect)
+    assert block.applied
+    block.applied.clear()
     show_m._draw_function()
-    assert solved == []
+    assert block.applied == []
     assert len(ui.UIContext._dirty_layouts) == 0
     show_m.close()
+
+
+def test_detached_layout_is_solved_by_the_render_loop():
+    child = _block()
+    inner = ui.Row(child, width=ui.grow())
+    child.set_layout(width=ui.grow())
+    outer = ui.Row(inner, width=300)
+    scene, show_m = _offscreen(outer)
+    show_m._draw_function()
+    assert child.size[0] == 300
+
+    outer.remove(inner)
+    scene.add(inner)
+    show_m._draw_function()
+    assert child.size[0] == 800
+    show_m.close()
+
+
+def test_flush_layouts_returns_when_layouts_keep_queueing_each_other():
+    first, second = _CrossLinked(), _CrossLinked()
+    first.partner, second.partner = second, first
+    ui.UIContext.request_layout(first)
+    ui.UIContext.flush_layouts()
+    solves = first.solves + second.solves
+    assert solves >= ui.UIContext.max_layout_passes
+
+    ui.UIContext.flush_layouts()
+    assert first.solves + second.solves > solves
+
+    first.partner = second.partner = ui.LayoutBox()
+    ui.UIContext.flush_layouts()
+
+
+def test_flush_layouts_warns_when_layouts_are_left_queued(caplog):
+    first, second = _CrossLinked(), _CrossLinked()
+    first.partner, second.partner = second, first
+    ui.UIContext.request_layout(first)
+    ui.UIContext.flush_layouts()
+    assert caplog.text.count("still queued") == 1
+    ui.UIContext.flush_layouts()
+    assert caplog.text.count("still queued") == 1
+    first.partner = second.partner = ui.LayoutBox()
+    ui.UIContext.flush_layouts()
+
+
+def test_layout_error_does_not_lose_the_other_queued_layouts():
+    stray = _block()
+    broken = ui.Row(_block())
+    broken.add(_block(), position=ui.Position.FLOATING, float_to=stray._layout_node)
+    healthy = []
+    for _ in range(40):
+        block = _block()
+        healthy.append((ui.Row(block, padding=5, position=(20, 30)), block))
+    with pytest.raises(ValueError):
+        ui.UIContext.flush_layouts()
+    for _row, block in healthy:
+        npt.assert_array_equal(block.get_position(), (25, 35))
+    ui.UIContext.flush_layouts()
+
+
+def _accordion(startup_tab_id=1):
+    """Create a three tab accordion at (50, 50)."""
+    return ui.TabUI(
+        position=(50, 50),
+        size=(300, 300),
+        tab_titles=["Tab 1", "Tab 2", "Tab 3"],
+        startup_tab_id=startup_tab_id,
+        tab_bar_pos="accordion",
+    )
+
+
+def _header_ys(tab_ui):
+    """Return the vertical position of every tab header."""
+    return [int(tab.get_position()[1]) for tab in tab_ui.tabs]
+
+
+def test_accordion_headers_follow_the_open_tab():
+    """Only the open tab pushes the headers below it down."""
+    tab_ui = _accordion(startup_tab_id=1)
+    assert _header_ys(tab_ui) == [50, 80, 320]
+
+    tab_ui.select_tab(0)
+    assert _header_ys(tab_ui) == [50, 290, 320]
+    npt.assert_array_equal(tab_ui.tabs[0].content_panel.get_position(), (50, 80))
+
+    tab_ui.select_tab(2)
+    assert _header_ys(tab_ui) == [50, 80, 110]
+    npt.assert_array_equal(tab_ui.tabs[2].content_panel.get_position(), (50, 140))
+
+
+def test_accordion_headers_close_up_when_the_open_tab_is_hidden():
+    """Selecting the open tab again, or collapsing, packs the headers together."""
+    tab_ui = _accordion(startup_tab_id=1)
+    tab_ui.select_tab(1)
+    assert _header_ys(tab_ui) == [50, 80, 110]
+
+    tab_ui.select_tab(1)
+    assert _header_ys(tab_ui) == [50, 80, 320]
+
+    tab_ui.collapse_tab_ui()
+    assert _header_ys(tab_ui) == [50, 80, 110]
+
+
+def test_accordion_moves_as_one_when_dragged():
+    """Dragging a header moves every header and the open content together."""
+    tab_ui = _accordion(startup_tab_id=1)
+    press = window.PointerEvent(
+        x=60, y=60, type=window.EventType.POINTER_DOWN, button=1
+    )
+    drag = window.PointerEvent(
+        x=100, y=130, type=window.EventType.POINTER_MOVE, button=1
+    )
+    tab_ui.left_button_pressed(press)
+    tab_ui.left_button_dragged(drag)
+    npt.assert_array_equal(tab_ui.get_position(), (90, 120))
+    assert _header_ys(tab_ui) == [120, 150, 390]
+    npt.assert_array_equal(tab_ui.tabs[1].get_position(), (90, 150))
+
+
+def test_childless_box_reports_its_own_size():
+    """A box without children is solved like any other root."""
+    npt.assert_array_equal(ui.Row(width=200, height=50).size, (200, 50))
+    npt.assert_array_equal(ui.Column(padding=5).size, (10, 10))
+
+
+def test_box_shrinks_when_its_last_child_is_removed():
+    child = _block((40, 20))
+    row = ui.Row(child, padding=5)
+    npt.assert_array_equal(row.size, (50, 30))
+    row.remove(child)
+    npt.assert_array_equal(row.size, (10, 10))
+    assert not row._layout_node.dirty
+
+
+def test_fit_panel_shrinks_when_its_last_child_is_removed():
+    panel = ui.Panel2D((100, 100))
+    panel.set_layout(height=ui.fit(), padding=(5, 0))
+    child = panel.add(_block((40, 30)))
+    panel.update_layout()
+    npt.assert_array_equal(panel.size, (100, 40))
+    panel.remove_element(child)
+    panel.update_layout()
+    npt.assert_array_equal(panel.size, (100, 10))
+
+
+def test_panel_border_side_insets_only_that_side():
+    panel = ui.Panel2D((100, 100), has_border=True, border_width=4)
+    panel.set_layout(padding=1)
+    child = panel.add(_block())
+    panel.border_width = ("left", 20)
+    panel.update_layout()
+    npt.assert_array_equal(child.get_position(), (21, 5))
+    assert panel.border_width == [20, 4, 4, 4]
+
+    panel.border_width = ("Top", 10)
+    panel.update_layout()
+    npt.assert_array_equal(child.get_position(), (21, 11))
+
+
+def test_panel_border_side_keeps_its_width_after_resize():
+    panel = ui.Panel2D((100, 100), has_border=True, border_width=4)
+    panel.border_width = ("right", 9)
+    panel.resize((150, 120))
+    assert panel.border_width == [4, 9, 4, 4]
+
+
+def test_invalid_panel_border_side_changes_nothing():
+    panel = ui.Panel2D((100, 100), has_border=True, border_width=4)
+    child = panel.add(_block())
+    with npt.assert_raises(ValueError):
+        panel.border_width = ("middle", 20)
+    panel.update_layout()
+    npt.assert_array_equal(child.get_position(), (4, 4))
+    assert panel.border_width == [4, 4, 4, 4]
+
+
+def test_panel_children_are_drawn_above_the_background():
+    panel = ui.Panel2D((200, 100), has_border=True, border_width=2)
+    panel.z_order = 3
+    laid_out = panel.add(_block())
+    placed = ui.Rectangle2D(size=(10, 10))
+    panel.add_element(placed, (50, 50))
+    panel.update_layout()
+    assert laid_out.z_order == 5
+    assert placed.z_order == 5
+    assert laid_out.actor.render_order > panel.background.actor.render_order
+
+
+def test_panel_ignores_an_explicit_layout_border(caplog):
+    panel = ui.Panel2D((100, 100), has_border=True, border_width=4)
+    child = panel.add(_block())
+    with caplog.at_level("WARNING"):
+        panel.set_layout(border=0)
+    assert "border" in caplog.text
+    panel.border_width = ("left", 10)
+    panel.update_layout()
+    npt.assert_array_equal(child.get_position(), (10, 4))
+
+
+def test_invalid_panel_layout_keeps_the_previous_padding():
+    panel = ui.Panel2D((100, 100), has_border=True, border_width=4)
+    child = panel.add(_block())
+    with npt.assert_raises(TypeError):
+        panel.set_layout(padding=5, bogus=1)
+    panel.border_width = ("left", 10)
+    panel.update_layout()
+    npt.assert_array_equal(child.get_position(), (10, 4))
