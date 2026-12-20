@@ -2387,6 +2387,7 @@ class RingSlider2D(Slider2D):
             shape=shape,
             z_order=z_order,
         )
+        self.set_position(center, x_anchor=Anchor.CENTER, y_anchor=Anchor.CENTER)
 
         self.value = initial_value
 
@@ -3696,7 +3697,7 @@ class ListBox2D(UI):
         self.multiselection = multiselection
         self.last_selection_idx = 0
         self.reverse_scrolling = reverse_scrolling
-        super().__init__()
+        super().__init__(position=position)
 
         denom = len(self.values) - self.nb_slots
         if not denom:
@@ -3710,7 +3711,6 @@ class ListBox2D(UI):
         self.scroll_bar.color = self.scroll_bar_inactive_color
         self.scroll_bar.opacity = self.background_opacity
 
-        self.position = position
         self.scroll_init_position = 0
         self.update()
 
