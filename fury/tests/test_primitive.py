@@ -524,3 +524,76 @@ def test_prim_ring_error_handling():
 
     with npt.assert_raises(ValueError):
         fp.prim_ring(inner_radius=0.0, outer_radius=-1.0)
+
+
+def _loop_rotation(direction):
+    norm = np.linalg.norm(direction)
+    if not norm:
+        return np.identity(3)
+    unit = direction / norm
+    v = np.cross([1.0, 0.0, 0.0], unit)
+    c = unit[0]
+    if c == -1.0:
+        return -np.eye(3)
+    vmat = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return np.eye(3) + vmat + vmat.dot(vmat) / (1 + c)
+
+
+def test_repeat_primitive_rotation_matches_per_instance_rodrigues():
+    rng = np.random.default_rng(3)
+    directions = rng.normal(size=(40, 3))
+    directions[0] = (0, 0, 0)
+    directions[1] = (-2, 0, 0)
+    directions[2] = (5, 0, 0)
+    directions[3] = (0, 1, 0)
+    directions[4] = (0, 0, -1)
+    centers = rng.normal(size=(40, 3)) * 10
+    vertices, faces = fp.prim_box()
+    big_vertices, _, _, _ = fp.repeat_primitive(
+        vertices.copy(), faces, centers, directions=directions
+    )
+    unit = len(vertices)
+    for index in range(len(centers)):
+        expected = (_loop_rotation(directions[index]) @ vertices.T).T + centers[index]
+        npt.assert_allclose(
+            big_vertices[index * unit : (index + 1) * unit], expected, atol=1e-5
+        )
+
+
+def test_repeat_primitive_points_x_axis_along_direction():
+    directions = np.array([[0.0, 3.0, 0.0], [0.0, 0.0, -2.0], [-1.0, 0.0, 0.0]])
+    vertices = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    faces = np.array([[0, 1, 2]])
+    big_vertices, _, _, _ = fp.repeat_primitive(
+        vertices, faces, np.zeros((3, 3)), directions=directions
+    )
+    tips = big_vertices[::3]
+    npt.assert_allclose(tips, [[0, 1, 0], [0, 0, -1], [-1, 0, 0]], atol=1e-12)
+
+
+def test_repeat_primitive_default_direction_keeps_vertices():
+    vertices, faces = fp.prim_box()
+    centers = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    big_vertices, _, _, _ = fp.repeat_primitive(
+        vertices.copy(), faces, centers, directions=(1, 0, 0)
+    )
+    npt.assert_allclose(big_vertices[: len(vertices)], vertices + centers[0])
+    npt.assert_allclose(big_vertices[len(vertices) :], vertices + centers[1])
+
+
+def test_repeat_primitive_tiled_float32_vertices_match_untiled():
+    rng = np.random.default_rng(5)
+    centers = rng.normal(size=(6, 3))
+    directions = rng.normal(size=(6, 3))
+    vertices, faces = fp.prim_box()
+    vertices = vertices.astype(np.float32)
+    untiled, _, _, _ = fp.repeat_primitive(
+        vertices.copy(), faces, centers, directions=directions
+    )
+    tiled_input = np.tile(vertices, (6, 1))
+    tiled, _, _, _ = fp.repeat_primitive(
+        tiled_input, faces, centers, directions=directions, have_tiled_verts=True
+    )
+    assert tiled.dtype == np.float32
+    assert tiled is tiled_input
+    npt.assert_allclose(tiled, untiled, atol=1e-5)
