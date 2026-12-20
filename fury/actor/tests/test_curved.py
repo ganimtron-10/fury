@@ -274,7 +274,7 @@ def test_streamtube_gpu_invalid_inputs():
         )
 
 
-def test_streamtube_buffer_helpers_and_split_ratio():
+def test_streamtube_buffer_helpers_and_split_packing():
     """
     Buffer estimation and ratio-based splitting with device buffer
     limits.
@@ -310,7 +310,7 @@ def test_streamtube_buffer_helpers_and_split_ratio():
         == expected_total
     )
 
-    # Ratio-based batch count
+    # Greedy batch packing
     line_lengths = [5, 5, 5, 5, 5, 5]
     lines = _make_lines(line_lengths)
     total_needed = _estimate_streamtube_buffer_size(
@@ -1140,6 +1140,9 @@ def test_streamtube_per_point_colors_are_sliced_with_the_lines():
     assert len(sliced) == 3
     np.testing.assert_array_equal(sliced[0], colors[2])
     np.testing.assert_array_equal(sliced[-1], colors[4])
+    single = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    assert _slice_colors_for_lines(single, 2, 5) is single
+    assert _slice_colors_for_lines("rgb", 2, 5) == "rgb"
     per_line = np.eye(6, 3, dtype=np.float32)
     np.testing.assert_array_equal(
         _slice_colors_for_lines(per_line, 1, 3), per_line[1:3]
@@ -1150,6 +1153,5 @@ def test_streamtube_bounding_box_is_the_tube_extent():
     line = np.array([[100, 100, 100], [101, 100, 100], [102, 101, 100.0]])
     tube = actor.streamtube([line.astype(np.float32)], radius=0.5, backend="gpu")
     box = np.asarray(tube.get_bounding_box())
-    assert box[0].min() > 90
     np.testing.assert_allclose(box[0], [99.5, 99.5, 99.5], atol=0.05)
     np.testing.assert_allclose(box[1], [102.5, 101.5, 100.5], atol=0.05)

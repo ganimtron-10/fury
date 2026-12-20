@@ -1641,12 +1641,14 @@ def _split_streamtube_lines(
     batches = []
     start = 0
     count = longest_len = batch_vertices = batch_triangles = 0
+    vertices = vertices.tolist()
+    triangles = triangles.tolist()
     for index, length in enumerate(line_lengths.tolist()):
         needed = _streamtube_batch_bytes(
             count + 1,
             max(longest_len, length),
-            batch_vertices + int(vertices[index]),
-            batch_triangles + int(triangles[index]),
+            batch_vertices + vertices[index],
+            batch_triangles + triangles[index],
             color_components,
         )
         if count and needed > max_buffer_size:
@@ -1655,8 +1657,8 @@ def _split_streamtube_lines(
             count = longest_len = batch_vertices = batch_triangles = 0
         count += 1
         longest_len = max(longest_len, length)
-        batch_vertices += int(vertices[index])
-        batch_triangles += int(triangles[index])
+        batch_vertices += vertices[index]
+        batch_triangles += triangles[index]
     batches.append(lines[start:])
     return batches
 
@@ -2351,6 +2353,12 @@ def streamtube(
         if colors.ndim == 2 and len(colors) == 1:
             # A single color: collapse to 1-D so it is tiled across all lines.
             colors = colors[0]
+
+    if is_per_point and len(colors) != len(lines_list):
+        raise ValueError(
+            f"Per-point colors list must have {len(lines_list)} arrays, "
+            f"got {len(colors)}"
+        )
 
     color_components = _resolve_color_components_for_streamtube(colors, backend)
     wgpu_device = gfx_wgpu.get_shared().device
