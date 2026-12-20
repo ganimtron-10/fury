@@ -11,6 +11,7 @@ class UIContextClass:
 
     _instance = None
     max_layout_passes = 10
+    _warned_layouts_queued = False
 
     def __new__(cls):
         """
@@ -80,7 +81,8 @@ class UIContextClass:
         Solving a layout can queue another one, so the queue is solved in
         passes, at most ``max_layout_passes`` of them. Layouts still queued
         after that stay queued for the next frame and a warning is logged, so
-        layouts that keep dirtying each other cannot hang a frame.
+        layouts that keep dirtying each other cannot hang a frame. The warning
+        is logged once until the queue empties again.
 
         A layout that raises does not stop the others: every queued layout is
         solved, then the first error is raised and the rest are logged.
@@ -96,7 +98,10 @@ class UIContextClass:
                     element.update_layout()
                 except Exception as error:
                     errors.append(error)
-        if self._dirty_layouts:
+        if not self._dirty_layouts:
+            self._warned_layouts_queued = False
+        elif not self._warned_layouts_queued:
+            self._warned_layouts_queued = True
             logging.warning(
                 "Layouts are still queued after %d passes; they are solved on "
                 "the next frame.",

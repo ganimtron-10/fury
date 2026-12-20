@@ -1139,6 +1139,7 @@ class _CrossLinked(ui.LayoutBox):
 
     def update_layout(self):
         self.solves += 1
+        super().update_layout()
         if self.partner is not None:
             ui.UIContext.request_layout(self.partner)
 
@@ -1200,7 +1201,9 @@ def test_flush_layouts_warns_when_layouts_are_left_queued(caplog):
     first.partner, second.partner = second, first
     ui.UIContext.request_layout(first)
     ui.UIContext.flush_layouts()
-    assert "still queued" in caplog.text
+    assert caplog.text.count("still queued") == 1
+    ui.UIContext.flush_layouts()
+    assert caplog.text.count("still queued") == 1
     first.partner = second.partner = ui.LayoutBox()
     ui.UIContext.flush_layouts()
 
@@ -1210,7 +1213,7 @@ def test_layout_error_does_not_lose_the_other_queued_layouts():
     broken = ui.Row(_block())
     broken.add(_block(), position=ui.Position.FLOATING, float_to=stray._layout_node)
     healthy = []
-    for _ in range(10):
+    for _ in range(40):
         block = _block()
         healthy.append((ui.Row(block, padding=5, position=(20, 30)), block))
     with pytest.raises(ValueError):
