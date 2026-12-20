@@ -680,7 +680,30 @@ def test_boxes_without_wrapping_still_shrink_to_nothing():
     a = text_leaf(100, 10, width=fit())
     b = LayoutNode(measure=lambda max_width: (60, 10), width=fit())
     solve(LayoutNode(children=[a, b], width=fixed(30)))
-    assert b.rect.width < 60
+    assert a.rect.width + b.rect.width == 30
+    assert b.rect.width < 60 and a.rect.width < 100
+
+
+def test_longest_word_does_not_push_text_past_its_maximum_width():
+    text = word_leaf([40, 70, 30], 10, width=fit(max=50))
+    solve(LayoutNode(children=[text], width=fixed(20)))
+    assert text.rect.width == 50
+
+    grown = word_leaf([40, 70, 30], 10, width=grow(max=50))
+    solve(
+        LayoutNode(
+            children=[grown], width=fixed(20), direction="column", align_cross="stretch"
+        )
+    )
+    assert grown.rect.width == 50
+
+
+def test_fixed_width_text_does_not_widen_the_panel_around_it():
+    text = word_leaf([40, 70, 30], 10, width=fixed(30))
+    panel = LayoutNode(children=[text], width=fit(), shrink=1)
+    solve(LayoutNode(children=[panel], width=fixed(20)))
+    assert text.rect.width == 30
+    assert panel.rect.width == 30
 
 
 def test_text_in_a_narrow_column_keeps_the_longest_word():

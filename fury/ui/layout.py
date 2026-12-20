@@ -915,7 +915,8 @@ def _fit_pass(node, axis):
         content = _leaf_content_size(node, axis)
 
     if axis == 0:
-        node._min_content[0] = _min_content_width(node, flow)
+        floor = _min_content_width(node, flow)
+        node._min_content[0] = min(floor, _sizing(node, 0).max)
 
     sizing = _sizing(node, axis)
     wanted = content + node.style.inset(axis)
