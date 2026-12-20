@@ -1096,6 +1096,8 @@ class TabUI(UI):
     def _setup(self):
         """Set up the parent panel and tab panels."""
         self.parent_panel = Panel2D(size=self.parent_size, opacity=0.0)
+        self.parent_panel.background.actor.material.pick_write = False
+        self.parent_panel.background.actor.material.depth_write = False
         self._children.append(self.parent_panel)
         self.on_change = lambda ui: None
         self.on_collapse = lambda ui: None
@@ -1263,16 +1265,16 @@ class TabUI(UI):
 
         if self.draggable:
             for element in [tab_panel.panel.background, tab_panel.text_block]:
-                element.on_left_mouse_button_pressed = lambda event, tab_idx=idx: (
-                    self.left_button_pressed(event, tab_idx=tab_idx)
-                )
+                element.on_left_mouse_button_pressed = self.left_button_pressed
                 element.on_left_mouse_button_dragged = self.left_button_dragged
-                element.on_left_mouse_button_released = lambda event: None
+                element.on_left_mouse_button_released = lambda event, tab_idx=idx: (
+                    self._select_tab_unless_dragged(tab_idx)
+                )
 
             for element in [tab_panel.content_panel.background]:
                 element.on_left_mouse_button_pressed = self.left_button_pressed
                 element.on_left_mouse_button_dragged = self.left_button_dragged
-                element.on_left_mouse_button_released = lambda event: None
+                element.on_left_mouse_button_released = self._release_press
         else:
             tab_panel.text_block.on_left_mouse_button_clicked = (
                 lambda event, tab_idx=idx: self.select_tab(tab_idx)
@@ -1454,6 +1456,32 @@ class TabUI(UI):
         self._validate_tab_idx(tab_idx)
         self.tabs[tab_idx].update_element(element, coords, anchor=anchor)
 
+    def _release_press(self, event):
+        """
+        Forget the press that started a drag.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The PyGfx pointer event object.
+        """
+        self._drag_start_position = None
+
+    def _select_tab_unless_dragged(self, tab_idx):
+        """
+        Select a tab when its header is released without having been dragged.
+
+        Parameters
+        ----------
+        tab_idx : int
+            Index of the tab whose header was released.
+        """
+        pressed = self._drag_start_position is not None
+        moved = self._drag_moved
+        self._drag_start_position = None
+        if pressed and not moved:
+            self.select_tab(tab_idx)
+
     def left_button_pressed(self, event, *, tab_idx=None):
         """
         Start dragging the tab UI.
@@ -1488,7 +1516,8 @@ class TabUI(UI):
         click_pos = np.array([event.x, event.y])
         if self._drag_start_position is not None:
             self._drag_moved = (
-                np.linalg.norm(click_pos - self._drag_start_position)
+                self._drag_moved
+                or np.linalg.norm(click_pos - self._drag_start_position)
                 > self._drag_threshold
             )
         self.set_position(click_pos - self._drag_offset)
