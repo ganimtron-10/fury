@@ -3,7 +3,6 @@
 const MAX_LINE_LENGTH = u32({{ max_line_length }});
 const TUBE_SIDES = u32({{ tube_sides }});
 const N_LINES = u32({{ n_lines }});
-const TUBE_RADIUS = f32({{ tube_radius }});
 const COLOR_CHANNELS = u32({{ color_channels }});
 const PI = 3.14159265359;
 
@@ -204,7 +203,7 @@ $$ endif
             let sin_a = sin(angle);
 
             let offset = normal * cos_a + binormal * sin_a;
-            let vertex_pos = point + offset * TUBE_RADIUS;
+            let vertex_pos = point + offset * u_material.tube_radius;
             let vertex_normal = safe_normalize(offset);
 
             let vertex_idx = base_vertex_idx + i * vertices_per_point + j;

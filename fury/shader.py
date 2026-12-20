@@ -739,14 +739,6 @@ class BillboardShader(MeshShader):
         The mesh object containing billboard data.
     """
 
-    def __init__(self, wobject):
-        """Initialize the BillboardShader with the given mesh object."""
-        super().__init__(wobject)
-        if hasattr(wobject, "billboard_count"):
-            self["billboard_count"] = wobject.billboard_count
-        else:
-            self["billboard_count"] = 1
-
     def get_code(self):
         """
         Get the WGSL code for the billboard render shader.
@@ -787,7 +779,6 @@ class _StreamtubeBakingShader(BaseShader):
         self["n_lines"] = wobject.n_lines
         self["max_line_length"] = wobject.max_line_length
         self["tube_sides"] = wobject.tube_sides
-        self["tube_radius"] = float(wobject.material.radius)
         self["workgroup_size"] = min(64, max(int(wobject.n_lines), 1))
         self["end_caps"] = 1 if getattr(wobject, "end_caps", False) else 0
         self["color_channels"] = getattr(wobject, "color_components", 3)
@@ -841,7 +832,7 @@ class _StreamtubeBakingShader(BaseShader):
 
     def get_bindings(self, wobject, _shared, _scene):
         """
-        Describe storage buffers used by the compute shader.
+        Describe the storage buffers and material uniforms used by the compute shader.
 
         Parameters
         ----------
@@ -862,7 +853,6 @@ class _StreamtubeBakingShader(BaseShader):
         self["n_lines"] = wobject.n_lines
         self["max_line_length"] = wobject.max_line_length
         self["tube_sides"] = wobject.tube_sides
-        self["tube_radius"] = float(wobject.material.radius)
         self["workgroup_size"] = min(64, max(int(wobject.n_lines), 1))
         self["color_channels"] = getattr(wobject, "color_components", 3)
         self["end_caps"] = 1 if getattr(wobject, "end_caps", False) else 0
@@ -935,6 +925,13 @@ class _StreamtubeBakingShader(BaseShader):
                 wobject.point_color_buffer,
                 "COMPUTE",
             )
+
+        bindings[10] = Binding(
+            "u_material",
+            "buffer/uniform",
+            wobject.material.uniform_buffer,
+            "COMPUTE",
+        )
 
         self.define_bindings(0, bindings)
         return {0: bindings}
@@ -1028,7 +1025,6 @@ class BillboardSphereShader(MeshShader):
     def __init__(self, wobject):
         """Initialize the shader with billboard impostor metadata."""
         super().__init__(wobject)
-        self["billboard_count"] = getattr(wobject, "billboard_count", 1)
         self["lighting"] = "phong"
 
     def get_code(self):
