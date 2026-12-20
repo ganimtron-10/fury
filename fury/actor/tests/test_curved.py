@@ -1256,3 +1256,11 @@ def test_streamtube_bounding_box_is_the_tube_extent():
     box = np.asarray(tube.get_bounding_box())
     np.testing.assert_allclose(box[0], [99.5, 99.5, 99.5], atol=0.05)
     np.testing.assert_allclose(box[1], [102.5, 101.5, 100.5], atol=0.05)
+
+
+def test_cylinder_accepts_numpy_integer_sectors():
+    obj = actor.cylinder(np.zeros((1, 3)), sectors=np.int64(12))
+    reference = actor.cylinder(np.zeros((1, 3)), sectors=12)
+    np.testing.assert_array_equal(
+        obj.geometry.positions.data, reference.geometry.positions.data
+    )

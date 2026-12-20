@@ -1091,8 +1091,9 @@ def prim_cylinder(*, radius=0.5, height=1, sectors=36, capped=True):
     ValueError
         If sectors is not greater than 7.
     """
-    if not isinstance(sectors, int):
+    if not isinstance(sectors, (int, np.integer)):
         raise TypeError("Only integers are allowed for sectors parameter")
+    sectors = int(sectors)
     if not sectors > 7:
         raise ValueError("Sectors parameter should be greater than 7")
     sector_step = 2 * math.pi / sectors
@@ -1387,8 +1388,9 @@ def prim_disk(*, radius=0.5, sectors=36):
     ValueError
         If sectors is not greater than 7.
     """
-    if not isinstance(sectors, int):
+    if not isinstance(sectors, (int, np.integer)):
         raise TypeError("Only integers are allowed for sectors parameter")
+    sectors = int(sectors)
     if sectors <= 7:
         raise ValueError("Sectors parameter should be greater than 7")
 
