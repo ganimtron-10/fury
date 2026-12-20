@@ -270,9 +270,10 @@ def test_surface_opacity_reaches_material(colors):
     assert surf.material.opacity == pytest.approx(0.4)
 
 
-def test_surface_single_color_opacity_multiplies_alpha():
+def test_surface_single_color_opacity_is_applied_once():
     surf = surface(QUAD_VERTICES, QUAD_FACES, colors=(1, 0, 0), opacity=0.4)
-    assert surf.material.color[3] == pytest.approx(0.4)
+    assert surf.material.opacity == pytest.approx(0.4)
+    assert surf.material.color[3] == pytest.approx(1.0)
 
 
 # --------------------------------------------------------------------------

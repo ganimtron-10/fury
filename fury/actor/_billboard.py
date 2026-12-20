@@ -121,7 +121,11 @@ def _create_billboard_actor(
         indices=indices,
     )
 
-    material_kwargs = material_kwargs or {}
+    material_kwargs = dict(material_kwargs or {})
+    has_alpha = colors.shape[1] == 4 and np.any(colors[:, 3] < 1.0)
+    if opacity < 1.0 or has_alpha:
+        material_kwargs.setdefault("alpha_mode", "weighted_blend")
+        material_kwargs.setdefault("depth_write", False)
     material = material_cls(
         pick_write=enable_picking,
         opacity=opacity,
