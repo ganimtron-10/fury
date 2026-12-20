@@ -118,6 +118,7 @@ class Scene(GfxGroup):
         self.ui_camera = ScreenCoordsCamera()
         self.ui_scene.add(self.ui_camera)
         self.ui_elements = []
+        self._cameras = []
 
         self._bg_color = background
         self._bg_actor = None
@@ -247,11 +248,38 @@ class Scene(GfxGroup):
         self._apply_env_map(self.main_scene)
         self.add(self._bg_actor)
 
+    def _attach_camera(self, camera):
+        """
+        Add a camera, and the light it carries, to the scene.
+
+        Parameters
+        ----------
+        camera : Camera
+            Camera created for a screen that views this scene.
+        """
+        if camera not in self._cameras:
+            self._cameras.append(camera)
+        self.main_scene.add(camera)
+
+    def _detach_camera(self, camera):
+        """
+        Remove a camera added with ``_attach_camera`` from the scene.
+
+        Parameters
+        ----------
+        camera : Camera
+            Camera to remove. Cameras that were not attached are ignored.
+        """
+        if camera in self._cameras:
+            self._cameras.remove(camera)
+            self.main_scene.remove(camera)
+
     def clear(self):
         """Remove all actors from the scene, keeping background and lights."""
         self.main_scene.clear()
         self.main_scene.add(self._bg_actor)
         self.main_scene.add(*self.lights)
+        self.main_scene.add(*self._cameras)
 
         self.ui_elements.clear()
         self.ui_scene.clear()
@@ -309,6 +337,37 @@ class Screen:
     scene: Scene
     camera: Camera
     controller: Controller
+
+    def __post_init__(self):
+        """Start without a remembered camera pose."""
+        self._framed_pose = None
+
+    def _camera_pose(self):
+        """
+        Return the camera's world matrix.
+
+        Returns
+        -------
+        ndarray
+            The 4x4 world matrix of the camera.
+        """
+        return np.array(self.camera.world.matrix)
+
+    def update_view(self):
+        """
+        Update the camera after the viewport changed.
+
+        The camera frames the scene as long as it still sits where this method
+        last put it, so scenes filled after the window was created are framed
+        when the window first appears. Once the camera has been moved, only its
+        aspect ratio follows the viewport, which the camera does by itself, and
+        the view is kept.
+        """
+        if self._framed_pose is None or np.allclose(
+            self._camera_pose(), self._framed_pose
+        ):
+            update_camera(self.camera, size=self.size, target=self.scene)
+            self._framed_pose = self._camera_pose()
 
     @property
     def size(self):
@@ -438,13 +497,13 @@ def create_screen(
         # one child short of the threshold update_camera uses to decide there
         # is something to frame, so camera_light=False silently skipped
         # framing and left the camera at the origin.
-        scene.add(camera)
+        scene._attach_camera(camera)
 
     if controller is None:
         controller = TrackballController(camera, register_events=vp)
 
     screen = Screen(vp, scene, camera, controller)
-    update_camera(camera, size=screen.size, target=scene)
+    screen.update_view()
     return screen
 
 
@@ -610,7 +669,7 @@ def update_viewports(screens, screen_bbs):
     """
     for screen, screen_bb in zip(screens, screen_bbs, strict=False):
         screen.bounding_box = screen_bb
-        update_camera(screen.camera, size=screen.size, target=screen.scene)
+        screen.update_view()
 
 
 def render_screens(renderer, screens, *, stats=None, is_dirty=False, overlay=None):
@@ -1076,6 +1135,7 @@ class ShowManager:
         if event["event_type"] == "close":
             # A closing (possibly garbage-collected) window must not become active.
             self._stop_loader(redraw=False)
+            self._detach_cameras()
             return
         UIContext.activate(self._ui_state)
         if not self.enable_events or self._loader_callback_name is not None:
@@ -1653,7 +1713,7 @@ class ShowManager:
                     animation.play()
                 elif was_stopped:
                     animation.stop()
-            show_m.window.close()
+            show_m.close()
 
         return frames
 
@@ -2431,7 +2491,7 @@ class ShowManager:
             self._qt_app.processEvents()
 
         for screen in self.screens:
-            update_camera(screen.camera, size=screen.size, target=screen.scene)
+            screen.update_view()
         self._draw_function()
         if self._qt_app is not None:
             self._qt_app.processEvents()
@@ -2556,6 +2616,7 @@ class ShowManager:
         def capture_and_close():
             """Capture the Qt window and stop the Qt event loop."""
             self._save_offscreen_capture(record_animation)
+            self._detach_cameras()
             self.window.close()
             if self._qt_parent is not None:
                 self._qt_parent.close()
@@ -2634,6 +2695,7 @@ class ShowManager:
                 return
 
             self._save_offscreen_capture(record_animation)
+            self._detach_cameras()
             self.window.close()
             return
 
@@ -2649,10 +2711,16 @@ class ShowManager:
 
     def close(self):
         """
-        Close the rendering window and terminate the application if necessary.
+        Close the rendering window and remove the cameras it added to its scenes.
         """
         self._stop_loader(redraw=False)
+        self._detach_cameras()
         self.window.close()
+
+    def _detach_cameras(self):
+        """Remove the cameras this window added to its scenes."""
+        for screen in self.screens:
+            screen.scene._detach_camera(screen.camera)
 
 
 def snapshot(
@@ -2701,7 +2769,10 @@ def snapshot(
     )
     show_m.render()
     show_m.window.draw()
-    arr = show_m.snapshot(fname=fname)
+    try:
+        arr = show_m.snapshot(fname=fname)
+    finally:
+        show_m.close()
 
     if return_array:
         return arr
