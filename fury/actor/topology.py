@@ -15,6 +15,37 @@ from fury.primitive import prim_sphere
 from fury.utils import generate_planar_uvs, voxel_mesh_by_object
 
 
+def _surface_colors(colors, n_vertices):
+    """
+    Normalize surface colors to float32 and check them against the vertices.
+
+    Parameters
+    ----------
+    colors : str, tuple, list or ndarray
+        A single color or one color per vertex.
+    n_vertices : int
+        Number of vertices of the surface.
+
+    Returns
+    -------
+    ndarray, shape (1, C) or (n_vertices, C), dtype float32
+        A single row for a uniform color, otherwise one row per vertex.
+    """
+    is_hex_list = (
+        isinstance(colors, (list, tuple))
+        and len(colors) > 0
+        and isinstance(colors[0], str)
+    )
+    is_table = not isinstance(colors, str) and (np.ndim(colors) == 2 or is_hex_list)
+    normalized = normalize_colors(colors)
+    if is_table and normalized.shape[0] not in (1, n_vertices):
+        raise ValueError(
+            f"Colors must have one row per vertex ({n_vertices}) or be a single "
+            f"color; got {normalized.shape[0]} rows."
+        )
+    return normalized
+
+
 def surface(
     vertices,
     faces,
@@ -46,8 +77,8 @@ def surface(
         ``{'metalness': 1.0, 'roughness': 0.2}`` for the PBR materials. See
         :func:`fury.material.create_mesh_material` for the supported keys.
     colors : str, tuple, list or ndarray, optional
-        A per-vertex ``(N, 3)``/``(N, 4)`` array, or a single color as a hex
-        string, RGB(A) in [0, 1], or RGB(A) in [0, 255].
+        A per-vertex ``(N, 3)``/``(N, 4)`` array of any numeric dtype (values
+        above 1 are read as [0, 255]), or a single color as a hex string, RGB(A) in [0, 1], or RGB(A) in [0, 255].
     texture : str, optional
         Path to the texture image file. For spherical imagery, use
         :func:`texture_on_sphere`.
@@ -58,8 +89,8 @@ def surface(
         Predefined UV coordinates for the texture mapping. If not provided, they will
         be generated based on the `texture_axis`.
     normals : ndarray, shape (N, 3), optional
-        The normal vectors for each vertex. If not provided, normals will be
-        computed automatically.
+        The normal vectors for each vertex. If not provided, no normals are
+        stored and the renderer derives them from the geometry.
     opacity : float, optional
         Takes values from 0 (fully transparent) to 1 (opaque).
 
@@ -78,14 +109,9 @@ def surface(
         if texture is not None:
             logging.warning("Texture will be ignored when colors are provided.")
 
-        is_per_vertex = (
-            isinstance(colors, np.ndarray) and colors.shape[0] == vertices.shape[0]
-        )
-        if not is_per_vertex:
-            # A single color: normalize hex / [0, 255] / [0, 1] to RGB.
-            colors = normalize_colors(colors)[0][:3]
-
-        if is_per_vertex:
+        vertices = np.asarray(vertices)
+        colors = _surface_colors(colors, vertices.shape[0])
+        if colors.shape[0] > 1:
             geo = buffer_to_geometry(
                 positions=vertices.astype("float32"),
                 indices=faces.astype("int32"),
@@ -95,7 +121,7 @@ def surface(
             mat = create_mesh_material(
                 material=material, mode="vertex", opacity=opacity, **material_params
             )
-        elif isinstance(colors, (tuple, list, np.ndarray)) and len(colors) == 3:
+        else:
             geo = buffer_to_geometry(
                 positions=vertices.astype("float32"),
                 indices=faces.astype("int32"),
@@ -105,13 +131,8 @@ def surface(
                 material=material,
                 mode="auto",
                 opacity=opacity,
-                color=colors,
+                color=colors[0][:3],
                 **material_params,
-            )
-        else:
-            raise ValueError(
-                "Colors must be either an ndarray with shape (N, 3) or (N, 4), "
-                "or a tuple/list of length 3 for RGB colors."
             )
     elif texture is not None:
         if not os.path.exists(texture):
@@ -147,7 +168,9 @@ def surface(
         )
     else:
         geo = buffer_to_geometry(
-            positions=vertices.astype("float32"), indices=faces.astype("int32")
+            positions=vertices.astype("float32"),
+            indices=faces.astype("int32"),
+            normals=normals.astype("float32") if normals is not None else None,
         )
         mat = create_mesh_material(
             material=material, opacity=opacity, **material_params
