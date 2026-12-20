@@ -184,6 +184,8 @@ class BillboardActor(Mesh):
         """
         Compute the axis-aligned bounding box including billboard visual size.
 
+        Billboards with a non-finite center are ignored.
+
         Returns
         -------
         ndarray, shape (2, 3), or None
@@ -192,10 +194,13 @@ class BillboardActor(Mesh):
         centers = self._billboard_centers
         sizes = self._billboard_sizes
 
-        if centers.size == 0 or sizes.size == 0:
+        finite = np.isfinite(centers).all(axis=1)
+        if not finite.any() or sizes.size == 0:
             return super().get_bounding_box()
 
-        half_extents = sizes.max(axis=1) / 2.0
+        sizes = np.broadcast_to(sizes, (len(centers), sizes.shape[1]))
+        half_extents = sizes[finite].max(axis=1) / 2.0
+        centers = centers[finite]
 
         expanded_min = centers - half_extents[:, np.newaxis]
         expanded_max = centers + half_extents[:, np.newaxis]
@@ -206,8 +211,8 @@ class BillboardActor(Mesh):
 
         parent_aabb = super().get_bounding_box()
         if parent_aabb is not None:
-            aabb[0] = np.minimum(aabb[0], parent_aabb[0])
-            aabb[1] = np.maximum(aabb[1], parent_aabb[1])
+            aabb[0] = np.fmin(aabb[0], parent_aabb[0])
+            aabb[1] = np.fmax(aabb[1], parent_aabb[1])
 
         return aabb
 
