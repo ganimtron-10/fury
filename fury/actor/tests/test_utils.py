@@ -6,6 +6,7 @@ from fury.actor import (
     Mesh,
     apply_affine_to_actor,
     apply_affine_to_group,
+    curved as curved_actor,
     data_slicer,
     ellipsoid_slicer,
     get_slices,
@@ -18,6 +19,7 @@ from fury.actor import (
     vector_field_slicer,
 )
 from fury.actor.slicer import _create_chunked_ellipsoid_field
+from fury.actor.tests._helpers import render_manager
 import fury.actor.utils as actor_utils
 from fury.lib import (
     AffineTransform,
@@ -307,18 +309,13 @@ def test_apply_affine_to_actor_valid_input():
     """Test apply_affine_to_actor with valid inputs."""
     # Create a mock actor
     actor = WorldObject()
-    original_local = actor.local
-    original_world = actor.world
-
     # Create test affine matrix
     affine = np.eye(4)
     affine[:3, :3] = 2 * np.eye(3)  # Scale by 2
 
     apply_affine_to_actor(actor, affine)
 
-    # Check that the transforms were updated
-    assert actor.local != original_local
-    assert actor.world != original_world
+    # Check that the transform was updated in place
     assert isinstance(actor.local, AffineTransform)
     assert isinstance(actor.world, RecursiveTransform)
     assert np.allclose(actor.local.matrix, affine)
@@ -347,9 +344,6 @@ def test_apply_affine_to_actor_invalid_affine():
 
 def test_apply_affine_to_group_valid_input(group_slicer):
     """Test apply_affine_to_group with valid inputs."""
-    # Store original transforms
-    original_transforms = [(c.local, c.world) for c in group_slicer.children]
-
     # Create test affine matrix
     affine = np.eye(4)
     affine[0, 3] = 10  # Translate in x by 10
@@ -357,11 +351,7 @@ def test_apply_affine_to_group_valid_input(group_slicer):
     apply_affine_to_group(group_slicer, affine)
 
     # Check that all children were updated
-    for child, (orig_local, orig_world) in zip(
-        group_slicer.children, original_transforms, strict=False
-    ):
-        assert child.local != orig_local
-        assert child.world != orig_world
+    for child in group_slicer.children:
         assert isinstance(child.local, AffineTransform)
         assert isinstance(child.world, RecursiveTransform)
         assert np.allclose(child.local.matrix, affine)
@@ -390,8 +380,6 @@ def test_affine_transform_properties():
     apply_affine_to_actor(actor, affine)
 
     # Check transform properties
-    assert actor.local.state_basis == "matrix"
-    assert actor.local.is_camera_space == int(True)
     assert np.allclose(actor.local.matrix, affine)
 
     # Check recursive transform wraps the affine transform
@@ -399,19 +387,40 @@ def test_affine_transform_properties():
     assert actor.world.own == actor.local
 
 
-@pytest.mark.parametrize("sync_cpu", [True, False])
-def test_read_buffer_requires_underlying_wgpu_buffer(group_line_projection, sync_cpu):
-    actor_obj = group_line_projection.children[0]
-    buffer = actor_obj.geometry.positions
+def _roi_streamlines():
+    lines = [
+        np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=np.float32),
+        np.array([[0, 5, 0], [1, 5, 0], [2, 5, 0]], dtype=np.float32),
+    ]
+    roi_mask = np.zeros((4, 4, 4), dtype=np.uint8)
+    roi_mask[:, :2, :] = 1
+    return curved_actor.streamlines(lines, roi_mask=roi_mask)
 
-    with pytest.raises(AttributeError) as exc_info:
-        actor_utils.read_buffer(buffer, sync_cpu=sync_cpu)
-    assert "size" in str(exc_info.value)
-    assert "Buffer" in str(exc_info.value)
+
+@pytest.mark.parametrize("sync_cpu", [True, False])
+def test_read_buffer_returns_the_baked_gpu_data(sync_cpu):
+    lines = _roi_streamlines()
+    with render_manager(lines, width=8, position=(1, 2, 10), target=(1, 2, 0)):
+        buffer = lines.geometry.positions
+        gpu = actor_utils.read_buffer(buffer, sync_cpu=sync_cpu)
+    assert gpu.dtype == buffer.data.dtype
+    assert gpu.shape == buffer.data.shape
+    np.testing.assert_array_equal(gpu[:3], [[0, 0, 0], [1, 0, 0], [2, 0, 0]])
+    assert np.isnan(gpu[4:7]).all()
+    if sync_cpu:
+        np.testing.assert_array_equal(buffer.data, gpu)
+    else:
+        assert np.isnan(buffer.data).all()
+
+
+def test_read_buffer_before_upload_raises_clear_error():
+    lines = _roi_streamlines()
+    with pytest.raises(ValueError, match="render the scene"):
+        actor_utils.read_buffer(lines.geometry.positions)
 
 
 def test_read_buffer_rejects_non_buffer_instance():
-    with pytest.raises(ValueError, match="Expected a wgpu.Buffer instance."):
+    with pytest.raises(ValueError, match="Expected a pygfx Buffer instance."):
         actor_utils.read_buffer(np.zeros((2, 3), dtype=np.float32))
 
 
@@ -512,3 +521,62 @@ def test_taubin_smooth_supports_quads():
     smoothed = taubin_smooth(vertices, quads, 5)
 
     assert 0.0 < np.abs(smoothed[:, 2]).max() < 1.0
+
+
+def test_apply_affine_to_actor_keeps_following_the_parent():
+    parent = Group()
+    child = Mesh(Geometry(), Material())
+    parent.add(child)
+    affine = np.eye(4)
+    affine[1, 3] = 2
+
+    apply_affine_to_actor(child, affine)
+    parent.local.position = (0, 50, 0)
+
+    np.testing.assert_allclose(child.world.matrix[:3, 3], [0, 52, 0])
+
+
+def test_apply_affine_to_actor_keeps_shear():
+    moved = Mesh(Geometry(), Material())
+    affine = np.eye(4)
+    affine[0, 1] = 0.5
+    apply_affine_to_actor(moved, affine)
+    np.testing.assert_allclose(moved.local.matrix, affine)
+
+
+def test_group_opacity_skips_children_without_a_material():
+    group = Group()
+    mesh = Mesh(Geometry(), Material())
+    group.add(WorldObject(), mesh)
+    set_group_opacity(group, 0.3)
+    assert round(mesh.material.opacity, 2) == 0.3
+
+
+def test_apply_affine_to_actor_keeps_forward_direction():
+    reference = Mesh(Geometry(), Material())
+    moved = Mesh(Geometry(), Material())
+    apply_affine_to_actor(moved, np.eye(4))
+    np.testing.assert_allclose(moved.local.forward, reference.local.forward)
+
+
+def test_group_opacity_recurses_into_nested_groups():
+    outer = Group()
+    inner = Group()
+    first = Mesh(Geometry(), Material())
+    second = Mesh(Geometry(), Material())
+    inner.add(first)
+    outer.add(inner, second)
+
+    set_group_opacity(outer, 0.4)
+    assert round(first.material.opacity, 2) == 0.4
+    assert round(second.material.opacity, 2) == 0.4
+    assert round(outer.opacity, 2) == 0.4
+
+    outer.opacity = 0.6
+    assert round(first.material.opacity, 2) == 0.6
+
+
+def test_group_opacity_of_groups_without_actors_is_one():
+    outer = Group()
+    outer.add(Group())
+    assert outer.opacity == 1.0

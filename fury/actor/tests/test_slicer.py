@@ -4,7 +4,7 @@ import warnings
 import numpy as np
 import pytest
 
-from fury import actor
+from fury import actor, window
 from fury.actor import Group
 from fury.actor.slicer import (
     _create_chunked_ellipsoid_field,
@@ -1411,3 +1411,84 @@ def test_ellipsoid_slicer_inactive_direction_placeholders(colors):
                 assert image[point[1], point[0], :3].max() <= 5
     for value, original in zip((lengths, orientations, mask), originals, strict=True):
         np.testing.assert_array_equal(value, original)
+
+
+def _slicer_pixels(data):
+    slicer_obj = actor.data_slicer(data)
+    with render_manager(
+        slicer_obj, width=20, position=(4, 4, 30), target=(4, 4, 0)
+    ) as m:
+        return snapshot_mask(render_snapshot(m)).sum()
+
+
+def test_data_slicer_ignores_nan_voxels_in_the_value_range():
+    data = np.random.default_rng(0).random((8, 8, 8))
+    clean = _slicer_pixels(data)
+    data[0, 0, 0] = np.nan
+    assert clean > 0
+    assert _slicer_pixels(data) > 0
+    assert actor.data_slicer(data).children[0].material.clim == pytest.approx(
+        (np.nanmin(data), np.nanmax(data))
+    )
+
+
+def test_data_slicer_renders_constant_volumes():
+    assert _slicer_pixels(np.ones((8, 8, 8))) > 0
+    clim = actor.data_slicer(np.ones((8, 8, 8))).children[0].material.clim
+    assert clim[0] < 1.0 < clim[1]
+
+
+def _sph_glyph_image(glyph, frames, *, n_coeffs=None):
+    """
+    Render a spherical glyph and return the image after the last frame.
+
+    Parameters
+    ----------
+    glyph : WorldObject
+        Spherical harmonics glyph actor.
+    frames : int
+        Number of frames drawn before ``n_coeffs`` is applied.
+    n_coeffs : int, optional
+        Value assigned to ``glyph.material.n_coeffs`` after ``frames`` frames,
+        followed by two more frames.
+
+    Returns
+    -------
+    ndarray, shape (H, W, 4)
+        The last rendered image.
+    """
+    scene = window.Scene()
+    scene.add(glyph)
+    show_m = window.ShowManager(
+        scene=scene, size=(120, 120), window_type="offscreen", pixel_ratio=1
+    )
+    try:
+        for _ in range(frames):
+            show_m.render()
+            show_m.window.draw()
+        if n_coeffs is not None:
+            glyph.material.n_coeffs = n_coeffs
+            for _ in range(2):
+                show_m.render()
+                show_m.window.draw()
+        return np.asarray(show_m.snapshot())
+    finally:
+        show_m.close()
+
+
+def test_sph_glyph_normals_do_not_keep_stale_contributions():
+    """Changing n_coeffs after rendering matches a glyph built with it."""
+    coeffs = np.zeros((1, 1, 1, 15))
+    coeffs[..., 0] = 1.0
+    coeffs[..., 6] = 0.7
+
+    reused = actor.sph_glyph(coeffs, sphere=(32, 32))
+    after_change = _sph_glyph_image(reused, 3, n_coeffs=1)
+
+    fresh = actor.sph_glyph(coeffs, sphere=(32, 32))
+    fresh.material.n_coeffs = 1
+    expected = _sph_glyph_image(fresh, 3)
+
+    assert snapshot_mask(expected).sum() > 100
+    difference = np.abs(after_change[..., :3].astype(int) - expected[..., :3])
+    assert difference.mean() < 0.2

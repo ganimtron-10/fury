@@ -10,6 +10,12 @@ import pytest
 
 from fury import actor, window
 from fury.actor._billboard import _BillboardEllipsoid, _max_ellipsoids_per_chunk
+from fury.actor.tests._helpers import (
+    render_manager,
+    render_snapshot,
+    snapshot_extents,
+    snapshot_mask,
+)
 from fury.lib import MeshPhongMaterial, OrthographicCamera
 from fury.material import BillboardSphereMaterial
 
@@ -469,3 +475,150 @@ def test_billboard_ellipsoid_invalid_color_axis_indices(indices):
     """
     with pytest.raises(ValueError, match="color_axis_indices"):
         _BillboardEllipsoid([[0, 0, 0], [1, 0, 0]], color_axis_indices=indices)
+
+
+@pytest.mark.parametrize("factory", [actor.billboard, actor.sphere])
+def test_billboard_bounding_box_ignores_nan_centers(factory):
+    """A NaN center does not poison the bounds of the remaining glyphs."""
+    centers = np.array([[np.nan, 0, 0], [1.0, 0, 0], [3.0, 2.0, 0]])
+    glyphs = factory(centers, colors=(1, 1, 1))
+    aabb = glyphs.get_bounding_box()
+    assert np.isfinite(aabb).all()
+    assert aabb[0][0] < 1.0
+    assert aabb[1][0] > 3.0
+
+
+def test_sphere_scene_with_nan_center_still_renders():
+    """The camera frames the finite spheres and they are drawn."""
+    centers = np.array([[np.nan, 0, 0], [0, 0, 0]])
+    glyphs = actor.sphere(centers, colors=(1, 1, 1), radii=1.0)
+    scene = window.Scene()
+    scene.add(glyphs)
+    show_m = window.ShowManager(
+        scene=scene, size=(100, 100), window_type="offscreen", pixel_ratio=1
+    )
+    try:
+        for _ in range(3):
+            show_m.render()
+            show_m.window.draw()
+        image = np.asarray(show_m.snapshot())
+        camera_position = np.asarray(show_m.screens[0].camera.local.position)
+    finally:
+        show_m.close()
+    assert np.isfinite(camera_position).all()
+    assert (image[..., :3].max(axis=-1) > 5).sum() > 100
+
+
+def _center_pixel(scene_actors):
+    """
+    Render actors offscreen and return the centre pixel.
+
+    Parameters
+    ----------
+    scene_actors : list
+        Actors added to a fresh scene in the given order.
+
+    Returns
+    -------
+    ndarray, shape (3,)
+        RGB value of the centre pixel.
+    """
+    scene = window.Scene()
+    for item in scene_actors:
+        scene.add(item)
+    show_m = window.ShowManager(
+        scene=scene, size=(100, 100), window_type="offscreen", pixel_ratio=1
+    )
+    try:
+        for _ in range(3):
+            show_m.render()
+            show_m.window.draw()
+        image = np.asarray(show_m.snapshot())
+    finally:
+        show_m.close()
+    return image[50, 50, :3].astype(int)
+
+
+@pytest.mark.parametrize("factory", [actor.billboard, actor.sphere])
+def test_transparent_glyphs_do_not_depend_on_draw_order(factory):
+    """Overlapping translucent glyphs blend the same in any submission order."""
+    sizes = {"billboard": {"sizes": 1.4}, "sphere": {"radii": 0.7}}
+    extra = sizes[factory.__name__]
+    centers = np.array([[0, 0, 1.0], [0, 0, -1.0]])
+    colors = np.array([[0, 1, 0, 0.5], [1, 0, 0, 0.5]])
+
+    pixels = []
+    for order in ([0, 1], [1, 0]):
+        pixels.append(
+            _center_pixel([factory(centers[order], colors=colors[order], **extra)])
+        )
+        pixels.append(
+            _center_pixel(
+                [factory(centers[[i]], colors=colors[[i]], **extra) for i in order]
+            )
+        )
+
+    assert pixels[0][0] > 20
+    for pixel in pixels[1:]:
+        npt.assert_allclose(pixel, pixels[0], atol=4)
+
+
+@pytest.mark.parametrize("factory", [actor.billboard, actor.sphere])
+def test_opaque_glyphs_keep_depth_write(factory):
+    """Opaque glyphs keep the default blending and depth writes."""
+    glyph = factory(np.zeros((1, 3)), colors=(1, 0, 0))
+    assert glyph.material.alpha_mode == "auto"
+    assert glyph.material.depth_write is True
+
+
+@pytest.mark.parametrize("factory", [actor.billboard, actor.sphere])
+@pytest.mark.parametrize("kwargs", [{"opacity": 0.5}, {"colors": (1, 0, 0, 0.5)}])
+def test_translucent_glyphs_use_order_independent_blending(factory, kwargs):
+    """Opacity below one or colour alpha below one disables depth writes."""
+    glyph = factory(np.zeros((1, 3)), **kwargs)
+    assert glyph.material.alpha_mode == "weighted_blend"
+    assert glyph.material.depth_write is False
+
+
+@pytest.mark.parametrize(
+    "factory, kwargs",
+    [
+        (actor.billboard, {"sizes": 1.0}),
+        (actor.sphere, {"radii": 0.5}),
+        (actor.sphere, {"radii": 0.5, "impostor": False}),
+    ],
+)
+@pytest.mark.parametrize("scale", [(2, 2, 2), (3, 3, 3)])
+def test_glyph_actors_follow_world_scale(factory, kwargs, scale):
+    """Scaling the actor scales billboards and impostors like a mesh."""
+    extents = []
+    for factor in ((1, 1, 1), scale):
+        glyphs = factory(np.zeros((1, 3)), colors=(1, 1, 1), **kwargs)
+        glyphs.local.scale = factor
+        with render_manager(glyphs, width=8) as show_m:
+            mask = snapshot_mask(render_snapshot(show_m))
+        extents.append(snapshot_extents(mask))
+    npt.assert_allclose(extents[1] / extents[0], scale[:2], rtol=0.1)
+
+
+def test_glyph_actors_follow_nonuniform_world_scale():
+    """A billboard stretched along x grows along x only."""
+    glyphs = actor.billboard(np.zeros((1, 3)), colors=(1, 1, 1), sizes=1.0)
+    glyphs.local.scale = (2, 1, 1)
+    with render_manager(glyphs, width=8) as show_m:
+        mask = snapshot_mask(render_snapshot(show_m))
+    width, height = snapshot_extents(mask)
+    assert width == pytest.approx(2 * height, rel=0.1)
+
+
+def test_glyph_actors_follow_parent_group_scale():
+    """Scale inherited from a parent group reaches the impostors."""
+    group = window.Group()
+    group.add(actor.sphere(np.zeros((1, 3)), colors=(1, 1, 1), radii=0.5))
+    group.local.scale = (2, 2, 2)
+    with render_manager(group, width=8) as show_m:
+        mask = snapshot_mask(render_snapshot(show_m))
+    reference = actor.sphere(np.zeros((1, 3)), colors=(1, 1, 1), radii=1.0)
+    with render_manager(reference, width=8) as show_m:
+        expected = snapshot_mask(render_snapshot(show_m))
+    npt.assert_allclose(snapshot_extents(mask), snapshot_extents(expected), atol=2)

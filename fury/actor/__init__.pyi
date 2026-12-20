@@ -61,6 +61,7 @@ __all__ = [
     "Group",
     "Volume",
     "Actor",
+    "get_group_opacity",
     "set_group_opacity",
     "set_opacity",
     "set_group_visibility",
@@ -144,6 +145,7 @@ from .topology import contour_from_volume, surface, texture_on_sphere
 from .utils import (
     apply_affine_to_actor,
     apply_affine_to_group,
+    get_group_opacity,
     get_slices,
     read_buffer,
     set_group_opacity,

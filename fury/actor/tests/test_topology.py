@@ -270,9 +270,10 @@ def test_surface_opacity_reaches_material(colors):
     assert surf.material.opacity == pytest.approx(0.4)
 
 
-def test_surface_single_color_opacity_multiplies_alpha():
+def test_surface_single_color_opacity_is_applied_once():
     surf = surface(QUAD_VERTICES, QUAD_FACES, colors=(1, 0, 0), opacity=0.4)
-    assert surf.material.color[3] == pytest.approx(0.4)
+    assert surf.material.opacity == pytest.approx(0.4)
+    assert surf.material.color[3] == pytest.approx(1.0)
 
 
 # --------------------------------------------------------------------------
@@ -391,11 +392,6 @@ def test_surface_missing_texture_file_raises():
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="surface() drops normals when neither colors nor texture is given: "
-    "the final else branch builds the geometry without them.",
-)
 def test_surface_keeps_normals_without_colors_or_texture():
     surf = surface(QUAD_VERTICES, QUAD_FACES, normals=QUAD_NORMALS)
     assert np.array_equal(surf.geometry.normals.data, QUAD_NORMALS)
@@ -719,3 +715,68 @@ def test_texture_on_sphere_missing_file(tmp_path):
     """
     with pytest.raises(FileNotFoundError, match="Texture file"):
         texture_on_sphere(texture=tmp_path / "missing.png")
+
+
+@pytest.mark.parametrize(
+    "dtype,colors",
+    [
+        (np.float64, np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0.0]])),
+        (np.int64, np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]])),
+        (np.uint8, np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]])),
+        (
+            np.float64,
+            np.array([[1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1], [1, 1, 0, 1.0]]),
+        ),
+    ],
+    ids=["float64", "int64", "uint8", "float64-rgba"],
+)
+def test_surface_per_vertex_colors_any_dtype(dtype, colors):
+    colors = colors.astype(dtype)
+    mesh = surface(QUAD_VERTICES, QUAD_FACES, colors=colors)
+    stored = mesh.geometry.colors.data
+    assert stored.dtype == np.float32
+    assert stored.shape == colors.shape
+    assert stored.max() == 1.0
+    with render_manager(mesh, width=3, position=(0.5, 0.5, 5)) as show_m:
+        frame = render_snapshot(show_m)
+    assert frame[..., :3].max() > 0
+
+
+@pytest.mark.parametrize(
+    "colors",
+    [(0, 1, 0), [0, 255, 0], np.array([0, 1, 0]), np.array([0, 1, 0, 1.0]), "#00ff00"],
+    ids=["tuple", "list-255", "ndarray-rgb", "ndarray-rgba", "hex"],
+)
+def test_surface_single_color_on_three_vertices(colors):
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0.0]])
+    mesh = surface(vertices, np.array([[0, 1, 2]]), colors=colors)
+    assert not hasattr(mesh.geometry, "colors")
+    np.testing.assert_allclose(mesh.material.color.rgb, (0, 1, 0))
+
+
+def test_surface_single_color_on_four_vertices():
+    mesh = surface(QUAD_VERTICES, QUAD_FACES, colors=np.array([0, 1, 0, 1.0]))
+    assert not hasattr(mesh.geometry, "colors")
+    np.testing.assert_allclose(mesh.material.color.rgb, (0, 1, 0))
+
+
+def test_surface_per_vertex_colors_on_three_vertices():
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0.0]])
+    colors = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1.0]])
+    mesh = surface(vertices, np.array([[0, 1, 2]]), colors=colors)
+    np.testing.assert_array_equal(mesh.geometry.colors.data, colors)
+
+
+def test_surface_rejects_wrong_number_of_color_rows():
+    with pytest.raises(ValueError, match="one row per vertex"):
+        surface(QUAD_VERTICES, QUAD_FACES, colors=np.ones((3, 3)))
+
+
+def test_surface_keeps_supplied_normals_with_texture(tmpdir):
+    texture_file = tmpdir.join("texture.png")
+    random_png(10, 10).save(str(texture_file), "PNG")
+    normals = np.tile([0, 0, 1.0], (4, 1))
+    mesh = surface(
+        QUAD_VERTICES, QUAD_FACES, texture=str(texture_file), normals=normals
+    )
+    np.testing.assert_array_equal(mesh.geometry.normals.data, normals)

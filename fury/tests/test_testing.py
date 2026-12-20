@@ -108,6 +108,17 @@ def test_assert():
     arr2 = [np.arange(k) for k in range(2, 12, 4)]
     npt.assert_raises(AssertionError, ft.assert_arrays_equal, arr, arr2)
 
+    npt.assert_raises(
+        AssertionError,
+        ft.assert_arrays_equal,
+        [np.array([1])],
+        [np.array([1]), np.array([2])],
+    )
+    npt.assert_raises(AssertionError, ft.assert_arrays_equal, [], [np.array([1])])
+    ft.assert_arrays_equal(
+        [np.array([1]), np.array([2])], [np.array([1]), np.array([2])]
+    )
+
 
 def assert_warn_len_equal(mod, n_in_context):
     mod_warns = mod.__warningregistry__

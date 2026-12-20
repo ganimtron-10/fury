@@ -85,6 +85,35 @@ def _normalize_geom_param(param, n_centers, *, param_name="parameter"):
     )
 
 
+def _normalize_centers(centers):
+    """
+    Convert primitive centers to a non-empty float32 array of shape (N, 3).
+
+    Parameters
+    ----------
+    centers : array_like, shape (N, 3) or (3,)
+        Positions of the primitives.
+
+    Returns
+    -------
+    ndarray, shape (N, 3), dtype float32
+        The centers, with a single position promoted to one row.
+
+    Raises
+    ------
+    ValueError
+        If the centers are not 3D positions or there are none.
+    """
+    centers = np.atleast_2d(np.asarray(centers, dtype=np.float32))
+    if centers.ndim != 2 or centers.shape[1] != 3:
+        if centers.size == 0:
+            raise ValueError("centers must contain at least one position.")
+        raise ValueError(f"centers must have shape (N, 3); got {centers.shape}.")
+    if len(centers) == 0:
+        raise ValueError("centers must contain at least one position.")
+    return centers
+
+
 @warn_on_args_to_kwargs()
 def repeat_primitive_function(
     func, centers, *, func_args=None, directions=(1, 0, 0), colors=(1, 0, 0), scales=1
@@ -108,7 +137,7 @@ def repeat_primitive_function(
     colors : ndarray, shape (N, 3) or (N, 4) or tuple (3,) or tuple (4,), optional
         RGB or RGBA (for opacity) colors for the primitives.
         R, G, B and A should be in the range [0, 1].
-    scales : ndarray, shape (N,) or (N, 3) or float or int, optional
+    scales : ndarray, shape (N,) or (N, 3) or tuple (3,) or float or int, optional
         Scaling factors for the primitives.
 
     Returns
@@ -144,6 +173,54 @@ def repeat_primitive_function(
     )
 
 
+def _rotations_from_x_axis(directions):
+    """
+    Build the rotation matrices that turn the x axis into each direction.
+
+    Parameters
+    ----------
+    directions : ndarray, shape (N, 3)
+        Direction vectors. A zero vector keeps the identity orientation, and
+        non-finite directions give non-finite vertices.
+
+    Returns
+    -------
+    ndarray, shape (N, 3, 3) or None
+        One rotation matrix per direction, or None when every direction already
+        points along the positive x axis, so no rotation is needed.
+    """
+    directions = np.asarray(directions, dtype=np.float64)
+    norms = np.linalg.norm(directions, axis=1)
+    nonzero = norms != 0
+    unit = np.zeros_like(directions)
+    unit[nonzero] = directions[nonzero] / norms[nonzero, None]
+
+    if np.all(unit[:, 0] == 1.0) or not nonzero.any():
+        return None
+
+    cosine = unit[:, 0]
+    cross = np.stack([np.zeros(len(unit)), -unit[:, 2], unit[:, 1]], axis=1)
+    skew = np.zeros((len(unit), 3, 3))
+    skew[:, 0, 1] = -cross[:, 2]
+    skew[:, 0, 2] = cross[:, 1]
+    skew[:, 1, 0] = cross[:, 2]
+    skew[:, 1, 2] = -cross[:, 0]
+    skew[:, 2, 0] = -cross[:, 1]
+    skew[:, 2, 1] = cross[:, 0]
+
+    opposite = nonzero & (cosine == -1.0)
+    gain = np.zeros(len(unit))
+    gain[nonzero & ~opposite] = 1.0 / (1.0 + cosine[nonzero & ~opposite])
+    rotations = (
+        np.eye(3)[None]
+        + skew
+        + np.einsum("nij,njk->nik", skew, skew) * gain[:, None, None]
+    )
+    rotations[~nonzero] = np.eye(3)
+    rotations[opposite] = -np.eye(3)
+    return rotations
+
+
 @warn_on_args_to_kwargs()
 def repeat_primitive(
     vertices,
@@ -173,8 +250,11 @@ def repeat_primitive(
     colors : ndarray, shape (N, 3) or (N, 4) or tuple (3,) or tuple (4,), optional
         RGB or RGBA (for opacity) colors for the primitives.
         R, G, B and A should be in the range [0, 1].
-    scales : ndarray, shape (N,) or (N, 3) or float or int, optional
-        Scaling factors for the primitives.
+    scales : ndarray, shape (N,) or (N, 3) or tuple (3,) or float or int, optional
+        Scaling factors for the primitives. A tuple or list of three values is
+        always one scale per axis, applied to every primitive, even when there
+        are three centers. Pass an ndarray of shape ``(N,)`` for one uniform
+        scale per primitive.
     have_tiled_verts : bool, optional
         Option to control if vertices need to be duplicated or not.
 
@@ -198,12 +278,19 @@ def repeat_primitive(
     unit_triangles_size = faces.shape[0]
 
     # scale them
-    if not isinstance(scales, np.ndarray):
-        scales = np.array(scales)
+    is_axis_triplet = isinstance(scales, (tuple, list)) and np.ndim(scales) == 1
+    scales = np.asarray(scales)
     if scales.ndim == 1:
-        if scales.size == centers.shape[0]:
+        if scales.size == centers.shape[0] and not (
+            is_axis_triplet and scales.size == 3
+        ):
             scales = np.repeat(scales, unit_verts_size, axis=0)
             scales = scales.reshape((big_vertices.shape[0], 1))
+        elif scales.size not in (1, 3):
+            raise ValueError(
+                f"scales must be a scalar, a (3,) tuple, have one entry per center "
+                f"({centers.shape[0]}) or shape (N, 3); got {scales.size} values."
+            )
     elif scales.ndim == 2:
         scales = np.repeat(scales, unit_verts_size, axis=0)
     big_vertices *= scales
@@ -255,34 +342,14 @@ def repeat_primitive(
 
     # update orientations
     directions = normalize_input(directions, arr_name="directions")
-    for pts, dirs in enumerate(directions):
-        # Normal vector of the object.
-        dir_abs = np.linalg.norm(dirs)
-        if dir_abs:
-            normal = np.array([1.0, 0.0, 0.0])
-            dirs = dirs / dir_abs
-            v = np.cross(normal, dirs)
-            c = np.dot(normal, dirs)
-
-            v1, v2, v3 = v
-
-            Vmat = np.array([[0, -v3, v2], [v3, 0, -v1], [-v2, v1, 0]])
-
-            if c == -1.0:
-                rotation_matrix = -np.eye(3, dtype=np.float64)
-            else:
-                h = 1 / (1 + c)
-                rotation_matrix = (
-                    np.eye(3, dtype=np.float64) + Vmat + (Vmat.dot(Vmat) * h)
-                )
-
-        else:
-            rotation_matrix = np.identity(3)
-
-        big_vertices[pts * unit_verts_size : (pts + 1) * unit_verts_size] = np.dot(
-            rotation_matrix[:3, :3],
-            big_vertices[pts * unit_verts_size : (pts + 1) * unit_verts_size].T,
-        ).T
+    if directions.size:
+        rotations = _rotations_from_x_axis(directions)
+        if rotations is not None:
+            unit_vertices = big_vertices.reshape(centers.shape[0], unit_verts_size, 3)
+            rotations = rotations.astype(big_vertices.dtype)
+            big_vertices[...] = np.einsum(
+                "nij,nmj->nmi", rotations, unit_vertices
+            ).reshape(big_vertices.shape)
 
     # apply centers position
     big_centers = np.repeat(centers, unit_verts_size, axis=0)
@@ -1052,8 +1119,9 @@ def prim_cylinder(*, radius=0.5, height=1, sectors=36, capped=True):
     ValueError
         If sectors is not greater than 7.
     """
-    if not isinstance(sectors, int):
+    if not isinstance(sectors, (int, np.integer)):
         raise TypeError("Only integers are allowed for sectors parameter")
+    sectors = int(sectors)
     if not sectors > 7:
         raise ValueError("Sectors parameter should be greater than 7")
     sector_step = 2 * math.pi / sectors
@@ -1348,8 +1416,9 @@ def prim_disk(*, radius=0.5, sectors=36):
     ValueError
         If sectors is not greater than 7.
     """
-    if not isinstance(sectors, int):
+    if not isinstance(sectors, (int, np.integer)):
         raise TypeError("Only integers are allowed for sectors parameter")
+    sectors = int(sectors)
     if sectors <= 7:
         raise ValueError("Sectors parameter should be greater than 7")
 

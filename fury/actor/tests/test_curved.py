@@ -7,6 +7,7 @@ import pytest
 from fury import actor, window
 from fury.actor.curved import (
     _estimate_streamtube_buffer_size,
+    _slice_colors_for_lines,
     _split_streamtube_lines,
 )
 from fury.actor.tests._helpers import (
@@ -21,7 +22,7 @@ from fury.actor.tests._helpers import (
     snapshot_mask,
     validate_actors,
 )
-from fury.lib import BufferUsage
+from fury.lib import AmbientLight, BufferUsage, DirectionalLight
 from fury.material import (
     StreamlineBakedMaterial,
     StreamlinesMaterial,
@@ -144,6 +145,18 @@ def test_streamtube():
     middle_pixel = arr[arr.shape[0] // 2, arr.shape[1] // 2]
     r, g, b, a = middle_pixel
     assert r > g and r > b
+
+
+def test_streamtube_gpu_radius_reaches_the_shader():
+    """A thicker tube covers more pixels, so the radius uniform is read."""
+    line = [np.array([[-3.0, 0, 0], [3.0, 0, 0]])]
+    heights = []
+    for radius in (0.1, 0.5):
+        tube = actor.streamtube(line, colors=(1, 0, 0), radius=radius)
+        with render_manager(tube, width=8) as show_m:
+            mask = snapshot_mask(render_snapshot(show_m))
+        heights.append(snapshot_extents(mask)[1])
+    assert heights[1] > 3 * heights[0]
 
 
 def test_streamtube_gpu_geometry_and_buffers():
@@ -273,7 +286,7 @@ def test_streamtube_gpu_invalid_inputs():
         )
 
 
-def test_streamtube_buffer_helpers_and_split_ratio():
+def test_streamtube_buffer_helpers_and_split_packing():
     """
     Buffer estimation and ratio-based splitting with device buffer
     limits.
@@ -309,7 +322,7 @@ def test_streamtube_buffer_helpers_and_split_ratio():
         == expected_total
     )
 
-    # Ratio-based batch count
+    # Greedy batch packing
     line_lengths = [5, 5, 5, 5, 5, 5]
     lines = _make_lines(line_lengths)
     total_needed = _estimate_streamtube_buffer_size(
@@ -323,9 +336,16 @@ def test_streamtube_buffer_helpers_and_split_ratio():
         color_components=3,
         max_buffer_size=max_buffer,
     )
-    expected_batches = math.ceil(total_needed / max_buffer)
-    assert len(batches) == expected_batches
+    assert len(batches) >= math.ceil(total_needed / max_buffer)
     assert sum(len(batch) for batch in batches) == len(lines)
+    for batch in batches:
+        needed = _estimate_streamtube_buffer_size(
+            np.array([len(line) for line in batch]),
+            segments=3,
+            end_caps=True,
+            color_components=3,
+        )
+        assert needed <= max_buffer
 
     with pytest.raises(
         ValueError,
@@ -594,25 +614,34 @@ def test_streamlines_helper_populates_buffers_without_roi():
     )
 
 
-def test_streamlines_filtered_streamlines_and_copy_src_usage():
-    """filtered_streamlines requests readback from a COPY_SRC buffer."""
+def test_streamlines_filtered_streamlines_after_roi_bake():
+    """filtered_streamlines reports the lines kept and removed by the ROI."""
     lines = [
-        np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float32),
-        np.array([[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], dtype=np.float32),
+        np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=np.float32),
+        np.array([[0, 5, 0], [1, 5, 0], [2, 5, 0]], dtype=np.float32),
+        np.array([[0, 1, 0], [1, 1, 0], [2, 1, 0]], dtype=np.float32),
     ]
-    wobj = actor.streamlines(lines, colors=(1.0, 0.0, 0.0))
+    roi_mask = np.zeros((4, 4, 4), dtype=np.uint8)
+    roi_mask[:, :2, :] = 1
+    wobj = actor.streamlines(lines, colors=(1.0, 0.0, 0.0), roi_mask=roi_mask)
 
     assert wobj.geometry.positions._wgpu_usage & BufferUsage.COPY_SRC
 
-    with pytest.raises(AttributeError) as exc_info:
-        wobj.filtered_streamlines()
-    assert "size" in str(exc_info.value)
-    assert "Buffer" in str(exc_info.value)
+    with render_manager(wobj, width=8, position=(1, 2, 10), target=(1, 2, 0)):
+        kept_ids, filter_ids = wobj.filtered_streamlines()
+    assert kept_ids == [0, 2]
+    assert filter_ids == [1]
+
+    wobj.roi_mask = None
+    with render_manager(wobj, width=8, position=(1, 2, 10), target=(1, 2, 0)):
+        kept_ids, filter_ids = wobj.filtered_streamlines()
+    assert kept_ids == [0, 1, 2]
+    assert filter_ids == []
 
 
 @pytest.mark.parametrize("offset", [0.0, 100.0, -100.0])
 def test_streamtube_geometry_min_max_bounds(offset):
-    """Test that streamtube geometry stores min/max points correctly."""
+    """Test that streamtube geometry stores the radius-padded min/max points."""
     lines = [
         np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 4.0, 6.0]], dtype=np.float32),
         np.array([[-5.0, -2.0, -1.0], [0.5, 1.0, 1.5]], dtype=np.float32),
@@ -626,21 +655,22 @@ def test_streamtube_geometry_min_max_bounds(offset):
 
     positions = mesh.geometry.positions.data
 
-    expected_min = np.array([-5.0, -2.0, -1.0], dtype=np.float32) + offset
-    expected_max = np.array([4.0, 10.0, 6.0], dtype=np.float32) + offset
+    radius = np.float32(0.1)
+    expected_min = np.array([-5.0, -2.0, -1.0], dtype=np.float32) + offset - radius
+    expected_max = np.array([4.0, 10.0, 6.0], dtype=np.float32) + offset + radius
 
     actual_min = positions[0]
     actual_max = positions[1]
 
-    assert np.allclose(actual_min, expected_min), (
+    assert np.allclose(actual_min, expected_min, atol=1e-4), (
         f"Min point mismatch: expected {expected_min}, got {actual_min}"
     )
-    assert np.allclose(actual_max, expected_max), (
+    assert np.allclose(actual_max, expected_max, atol=1e-4), (
         f"Max point mismatch: expected {expected_max}, got {actual_max}"
     )
 
     np.testing.assert_allclose(
-        mesh.get_bounding_box(), np.stack([expected_min, expected_max])
+        mesh.get_bounding_box(), np.stack([expected_min, expected_max]), atol=1e-4
     )
 
 
@@ -821,8 +851,90 @@ def test_sphere_impostor_falls_back_for_pbr_material(caplog):
         obj = actor.sphere(CENTERS, impostor=True, material="standard")
 
     assert type(obj.material) is PBR_MATERIAL_TYPES["standard"]
-    assert "impostor spheres do not support PBR materials" in caplog.text
+    assert "impostor spheres require smooth phong shading" in caplog.text
     assert "falling back to impostor=False" in caplog.text
+
+
+@pytest.mark.parametrize("material", ["nonsense", "toon"])
+def test_sphere_rejects_unknown_material_with_impostor(material):
+    """An unknown material name raises instead of being ignored."""
+    with pytest.raises(ValueError, match="Unsupported material"):
+        actor.sphere(CENTERS, material=material)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"material": "basic"}, {"wireframe": True}, {"smooth": False}],
+)
+def test_sphere_impostor_falls_back_for_unsupported_options(kwargs, caplog):
+    """Options an impostor cannot draw switch to a mesh and warn."""
+    with caplog.at_level(logging.WARNING):
+        obj = actor.sphere(CENTERS, **kwargs)
+
+    assert not hasattr(obj, "billboard_mode")
+    assert "falling back to impostor=False" in caplog.text
+    if "wireframe" in kwargs:
+        assert obj.material.wireframe is True
+    if "material" in kwargs:
+        assert type(obj.material).__name__ == "MeshBasicMaterial"
+
+
+def test_sphere_impostor_default_stays_impostor(caplog):
+    """Plain phong spheres keep the cheap impostor path without warnings."""
+    with caplog.at_level(logging.WARNING):
+        obj = actor.sphere(CENTERS)
+
+    assert obj.billboard_mode == "impostor"
+    assert "falling back" not in caplog.text
+
+
+def _unlit_scene_pixel(world_object):
+    """
+    Render one object lit only from behind with no ambient light.
+
+    The background is white so a black pixel proves the object was drawn.
+
+    Parameters
+    ----------
+    world_object : WorldObject
+        Object centred at the origin, viewed from +z.
+
+    Returns
+    -------
+    ndarray, shape (3,)
+        RGB value of the centre pixel.
+    """
+    back_light = DirectionalLight(intensity=2.0)
+    back_light.local.position = (0, 0, -10)
+    scene = window.Scene(
+        background=(1, 1, 1, 1), lights=[AmbientLight(intensity=0.0), back_light]
+    )
+    scene.add(world_object)
+    show_m = window.ShowManager(
+        scene=scene,
+        size=(100, 100),
+        window_type="offscreen",
+        pixel_ratio=1,
+        camera_light=False,
+    )
+    try:
+        for _ in range(3):
+            show_m.render()
+            show_m.window.draw()
+        image = np.asarray(show_m.snapshot())
+    finally:
+        show_m.close()
+    return image[50, 50, :3].astype(int)
+
+
+def test_sphere_impostor_stays_black_when_unlit():
+    """A surface that receives no light is black, like the mesh sphere."""
+    mesh = _unlit_scene_pixel(
+        actor.sphere(CENTERS, colors=(1, 1, 1), radii=1.0, impostor=False)
+    )
+    impostor = _unlit_scene_pixel(actor.sphere(CENTERS, colors=(1, 1, 1), radii=1.0))
+    assert mesh.max() < 10
+    assert impostor.max() < 10
 
 
 @pytest.mark.parametrize("mesh_material", ["standard", "physical"])
@@ -1102,3 +1214,147 @@ def test_ellipsoid_impostor_singular_transform():
     with render_manager(obj) as show_m:
         assert not snapshot_mask(render_snapshot(show_m)).any()
         assert show_m.renderer.get_pick_info((128, 128))["world_object"] is None
+
+
+def test_ellipsoid_mesh_face_count_is_linear():
+    centers = np.random.default_rng(0).random((20, 3))
+    single = actor.ellipsoid(centers[:1], impostor=False)
+    many = actor.ellipsoid(centers, impostor=False)
+    faces_per_ellipsoid = single.geometry.indices.data.shape[0]
+    verts_per_ellipsoid = single.geometry.positions.data.shape[0]
+    indices = many.geometry.indices.data
+    assert indices.shape == (20 * faces_per_ellipsoid, 3)
+    assert indices.max() < 20 * verts_per_ellipsoid
+    owner = indices // verts_per_ellipsoid
+    assert np.all(owner[:, 0] == owner[:, 1])
+    assert np.all(owner[:, 0] == owner[:, 2])
+    np.testing.assert_array_equal(
+        np.bincount(owner[:, 0]), np.full(20, faces_per_ellipsoid)
+    )
+
+
+def test_ellipsoid_mesh_is_not_translated_twice():
+    centers = np.array([[5.0, 0, 0], [9, 0, 0]])
+    mesh = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=False)
+    impostor = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=True)
+    np.testing.assert_allclose(mesh.local.position, 0)
+    np.testing.assert_allclose(
+        mesh.get_world_bounding_box(), impostor.get_world_bounding_box(), atol=0.05
+    )
+
+
+def test_ellipsoid_mesh_nan_first_center_keeps_actor_at_origin():
+    centers = np.array([[np.nan, 0, 0], [9, 0, 0]])
+    mesh = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=False)
+    np.testing.assert_allclose(mesh.local.position, 0)
+
+
+CENTERS_3 = np.array([[0.0, 0, 0], [3, 0, 0], [6, 0, 0]])
+
+
+@pytest.mark.parametrize("impostor", [False, True], ids=["mesh", "impostor"])
+def test_sphere_two_centers_use_per_sphere_radii(impostor):
+    centers = np.array([[-3.0, 0, 0], [3, 0, 0]])
+    obj = actor.sphere(centers, radii=np.array([0.5, 2.0]), impostor=impostor)
+    if impostor:
+        np.testing.assert_allclose(obj.billboard_sizes, [[1, 1], [4, 4]])
+        np.testing.assert_allclose(obj.billboard_radii, [0.5, 2.0])
+    else:
+        verts = obj.geometry.positions.data.reshape(2, -1, 3)
+        extents = verts.max(axis=1) - verts.min(axis=1)
+        np.testing.assert_allclose(extents[:, 0], [1, 4], atol=0.05)
+
+
+def test_billboard_pair_tuple_with_two_centers_is_width_and_height():
+    obj = actor.billboard(np.zeros((2, 3)), sizes=(3, 5))
+    np.testing.assert_allclose(obj.billboard_sizes, [[3, 5], [3, 5]])
+
+
+def test_billboard_pair_array_with_two_centers_is_per_billboard():
+    obj = actor.billboard(np.zeros((2, 3)), sizes=np.array([3.0, 5.0]))
+    np.testing.assert_allclose(obj.billboard_sizes, [[3, 3], [5, 5]])
+
+
+@pytest.mark.parametrize("impostor", [False, True], ids=["mesh", "impostor"])
+def test_sphere_rejects_wrong_length_radii(impostor):
+    with pytest.raises(ValueError, match="radii"):
+        actor.sphere(CENTERS_3, radii=[1, 2], impostor=impostor)
+
+
+def test_sphere_rejects_wrong_number_of_colors():
+    with pytest.raises(ValueError, match="colors"):
+        actor.sphere(CENTERS_3, colors=np.ones((2, 3)), impostor=True)
+    with pytest.raises(ValueError, match="colors"):
+        actor.sphere(CENTERS_3, colors=np.ones((2, 3)), impostor=False)
+
+
+def test_billboard_rejects_wrong_number_of_sizes():
+    with pytest.raises(ValueError, match="sizes"):
+        actor.billboard(CENTERS_3, sizes=np.ones((2, 2)))
+
+
+def test_ellipsoid_mesh_rejects_wrong_number_of_colors():
+    with pytest.raises(ValueError, match="colors"):
+        actor.ellipsoid(CENTERS_3, impostor=False, colors=np.ones((2, 3)))
+
+
+def test_ellipsoid_mesh_colors_cover_every_vertex():
+    obj = actor.ellipsoid(CENTERS_3, impostor=False, colors=np.eye(3))
+    assert obj.geometry.colors.data.shape[0] == obj.geometry.positions.data.shape[0]
+    single = actor.ellipsoid(CENTERS_3, impostor=False, colors=(1, 0, 0))
+    assert (
+        single.geometry.colors.data.shape[0]
+        == (single.geometry.positions.data.shape[0])
+    )
+
+
+def test_streamtube_batches_never_exceed_the_buffer_limit():
+    lines = [np.zeros((1000, 3))] * 2 + [np.zeros((2, 3))] * 998
+    lengths = np.array([len(line) for line in lines])
+    full = _estimate_streamtube_buffer_size(
+        lengths, segments=8, end_caps=True, color_components=3
+    )
+    limit = full // 2
+    batches = _split_streamtube_lines(
+        lines, segments=8, end_caps=True, color_components=3, max_buffer_size=limit
+    )
+    assert sum(len(batch) for batch in batches) == len(lines)
+    for batch in batches:
+        needed = _estimate_streamtube_buffer_size(
+            np.array([len(line) for line in batch]),
+            segments=8,
+            end_caps=True,
+            color_components=3,
+        )
+        assert needed <= limit
+
+
+def test_streamtube_per_point_colors_are_sliced_with_the_lines():
+    colors = [np.full((4, 3), i, dtype=np.float32) for i in range(6)]
+    sliced = _slice_colors_for_lines(colors, 2, 5)
+    assert len(sliced) == 3
+    np.testing.assert_array_equal(sliced[0], colors[2])
+    np.testing.assert_array_equal(sliced[-1], colors[4])
+    single = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    assert _slice_colors_for_lines(single, 2, 5) is single
+    assert _slice_colors_for_lines("rgb", 2, 5) == "rgb"
+    per_line = np.eye(6, 3, dtype=np.float32)
+    np.testing.assert_array_equal(
+        _slice_colors_for_lines(per_line, 1, 3), per_line[1:3]
+    )
+
+
+def test_streamtube_bounding_box_is_the_tube_extent():
+    line = np.array([[100, 100, 100], [101, 100, 100], [102, 101, 100.0]])
+    tube = actor.streamtube([line.astype(np.float32)], radius=0.5, backend="gpu")
+    box = np.asarray(tube.get_bounding_box())
+    np.testing.assert_allclose(box[0], [99.5, 99.5, 99.5], atol=0.05)
+    np.testing.assert_allclose(box[1], [102.5, 101.5, 100.5], atol=0.05)
+
+
+def test_cylinder_accepts_numpy_integer_sectors():
+    obj = actor.cylinder(np.zeros((1, 3)), sectors=np.int64(12))
+    reference = actor.cylinder(np.zeros((1, 3)), sectors=12)
+    np.testing.assert_array_equal(
+        obj.geometry.positions.data, reference.geometry.positions.data
+    )

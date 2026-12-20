@@ -8,6 +8,7 @@ factory function plus shader registration.
 
 import numpy as np
 
+from fury import primitive as fp
 from fury.actor import Mesh
 from fury.colormap import normalize_colors
 from fury.geometry import buffer_to_geometry
@@ -49,6 +50,9 @@ def _create_billboard_actor(
     sizes : array_like
         Width and height per billboard. Accepts scalar, ``(2,)`` pair,
         ``(N,)`` radius (interpreted as square billboards), or ``(N, 2)`` data.
+        A tuple or list of two values is always one width and height pair,
+        while a two-element array is read per billboard when there are two
+        billboards. Any other length raises ``ValueError``.
     opacity : float or None
         Global opacity multiplier. ``None`` keeps the material default.
     enable_picking : bool
@@ -69,24 +73,32 @@ def _create_billboard_actor(
         centers = centers.reshape(1, 3)
     n = len(centers)
 
-    colors = normalize_colors(colors)
-    if colors.shape[0] == 1:
-        colors = np.tile(colors, (n, 1))
-    elif colors.shape[0] != n:
-        colors = np.tile(colors[0], (n, 1))
+    colors = normalize_colors(colors, n_points=n)
 
+    is_pair = isinstance(sizes, (tuple, list)) and np.ndim(sizes) == 1
     sizes = np.asarray(sizes, dtype=np.float32)
     if sizes.ndim == 0:
         sizes = np.full((n, 2), float(sizes))
     elif sizes.ndim == 1:
-        if sizes.size == 2:
+        if sizes.size == 2 and (is_pair or n != 2):
             sizes = np.tile(sizes, (n, 1))
         elif sizes.size == n:
             sizes = np.column_stack([sizes, sizes])
+        elif sizes.size == 1:
+            sizes = np.full((n, 2), sizes[0])
         else:
-            sizes = np.full((n, 2), sizes.flat[0])
+            raise ValueError(
+                f"sizes must be a scalar, a (2,) pair or have one entry per "
+                f"billboard ({n}); got {sizes.size} values."
+            )
+    elif sizes.ndim != 2 or sizes.shape[1] != 2:
+        raise ValueError(f"sizes must have shape (N, 2); got {sizes.shape}.")
+    elif sizes.shape[0] == 1:
+        sizes = np.tile(sizes, (n, 1))
     elif sizes.shape[0] != n:
-        sizes = np.tile(sizes[0], (n, 1))
+        raise ValueError(
+            f"sizes must have one row per billboard ({n}); got {sizes.shape[0]}."
+        )
 
     opacity = validate_opacity(opacity)
 
@@ -109,7 +121,11 @@ def _create_billboard_actor(
         indices=indices,
     )
 
-    material_kwargs = material_kwargs or {}
+    material_kwargs = dict(material_kwargs or {})
+    has_alpha = colors.shape[1] == 4 and np.any(colors[:, 3] < 1.0)
+    if opacity < 1.0 or has_alpha:
+        material_kwargs.setdefault("alpha_mode", "weighted_blend")
+        material_kwargs.setdefault("depth_write", False)
     material = material_cls(
         pick_write=enable_picking,
         opacity=opacity,
@@ -184,6 +200,8 @@ class BillboardActor(Mesh):
         """
         Compute the axis-aligned bounding box including billboard visual size.
 
+        Billboards with a non-finite center are ignored.
+
         Returns
         -------
         ndarray, shape (2, 3), or None
@@ -192,10 +210,13 @@ class BillboardActor(Mesh):
         centers = self._billboard_centers
         sizes = self._billboard_sizes
 
-        if centers.size == 0 or sizes.size == 0:
+        finite = np.isfinite(centers).all(axis=1)
+        if not finite.any() or sizes.size == 0:
             return super().get_bounding_box()
 
-        half_extents = sizes.max(axis=1) / 2.0
+        sizes = np.broadcast_to(sizes, (len(centers), sizes.shape[1]))
+        half_extents = sizes[finite].max(axis=1) / 2.0
+        centers = centers[finite]
 
         expanded_min = centers - half_extents[:, np.newaxis]
         expanded_max = centers + half_extents[:, np.newaxis]
@@ -206,8 +227,8 @@ class BillboardActor(Mesh):
 
         parent_aabb = super().get_bounding_box()
         if parent_aabb is not None:
-            aabb[0] = np.minimum(aabb[0], parent_aabb[0])
-            aabb[1] = np.maximum(aabb[1], parent_aabb[1])
+            aabb[0] = np.fmin(aabb[0], parent_aabb[0])
+            aabb[1] = np.fmax(aabb[1], parent_aabb[1])
 
         return aabb
 
@@ -552,7 +573,9 @@ def billboard(
         Per-billboard color. Accepts a hex string, RGB(A) in [0, 1], RGB(A)
         in [0, 255], or one such color per billboard.
     sizes : (N,2) | (2,) | float | (N,) array_like
-        Width/height per billboard. Scalar or single pair broadcast.
+        Width/height per billboard. A scalar or a tuple or list pair is broadcast.
+        A two-element array is read per billboard when there are two billboards.
+        Any other length raises ``ValueError``.
     opacity : float, optional
         Global opacity multiplier (0..1).
     enable_picking : bool
@@ -592,8 +615,9 @@ def billboard_sphere(
     colors : str, tuple, list or ndarray, optional
         Color per sphere. Accepts a hex string, RGB(A) in [0, 1], RGB(A) in
         [0, 255], or one such color per sphere. Single colors are broadcast.
-    radii : array_like, optional
-        Scalar radii or per-sphere radii array. Used to compute billboard size.
+    radii : float or array_like, optional
+        A scalar radius or one radius per sphere. Any other length raises
+        ``ValueError``.
     opacity : float, optional
         Opacity multiplier applied to the material.
     enable_picking : bool, optional
@@ -604,7 +628,9 @@ def billboard_sphere(
     Billboard
         Billboard actor configured to simulate spheres using impostor quads.
     """
-    sizes = np.asarray(radii, dtype=np.float32) * 2.0
+    count = np.asarray(centers, dtype=np.float32).reshape(-1, 3).shape[0]
+    diameters = fp._normalize_geom_param(radii, count, param_name="radii") * 2.0
+    sizes = np.column_stack([diameters, diameters]).astype(np.float32)
     obj = _create_billboard_actor(
         centers,
         colors,

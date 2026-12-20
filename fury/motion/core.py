@@ -56,6 +56,7 @@ class Animation:
         self._loop = loop
         self._current_timestamp = 0
         self._current_transform = np.identity(4, dtype=np.float32)
+        self._base_transforms = {}
         self._max_timestamp = 0
         self._added_to_scene = True
         self._motion_path_res = motion_path_res
@@ -1141,10 +1142,12 @@ class Animation:
             Actor to be removed from the Animation.
         """
         self._actors.remove(actor)
+        self._base_transforms.pop(actor, None)
 
     def remove_actors(self):
         """Remove all actors from the Animation."""
         self._actors.clear()
+        self._base_transforms.clear()
 
     @property
     def loop(self):
@@ -1213,15 +1216,15 @@ class Animation:
         if time is None:
             time = perf_counter() - self._start_time
 
+        if self.duration and self._loop and time > self.duration:
+            time = time % self.duration
+
         # handling in/out of scene events
         in_scene = self.is_inside_scene_at(time)
         self._handle_scene_event(time)
 
-        if self.duration:
-            if self._loop and time > self.duration:
-                time = time % self.duration
-            elif time > self.duration:
-                time = self.duration
+        if self.duration and time > self.duration:
+            time = self.duration
         parent_matrix = None
         if isinstance(self._parent_animation, Animation):
             parent_matrix = self._parent_animation._current_transform
@@ -1249,15 +1252,15 @@ class Animation:
                 or scale_factors is not None
                 or parent_matrix is not None
             ):
-                transform_matrix = compose_transform_matrix(
+                self._current_transform = compose_transform_matrix(
                     position=position,
                     rotation_quat=rotation_quat,
                     scale_factors=scale_factors,
                     parent_matrix=parent_matrix,
                 )
-                self._current_transform = transform_matrix
-                for actor in self.actors:
-                    actor.local.matrix = transform_matrix
+                self._apply_transform(
+                    position, rotation_quat, scale_factors, parent_matrix
+                )
 
             if self.is_interpolatable("opacity"):
                 opacity = self.get_opacity(time)
@@ -1284,6 +1287,78 @@ class Animation:
                                 colors_data[:, :3] = color
                                 actor.geometry.colors.update_range()
 
+        self._run_callbacks(time)
+
+        # Also update all child Animations.
+        self._update_child_animations(time)
+
+    def _apply_transform(self, position, rotation_quat, scale_factors, parent_matrix):
+        """
+        Write the animated transform to every actor.
+
+        Channels that are not animated keep the actor's own value. The value
+        is read from the actor once and again whenever the actor is moved
+        outside the animation. Under a parent animation it is only read once,
+        because the actor's current matrix already includes the parent's
+        transform. Child animations inherit only the animated channels.
+
+        Parameters
+        ----------
+        position : ndarray or None
+            Animated position, or None if position is not animated.
+        rotation_quat : ndarray or None
+            Animated rotation quaternion, or None if rotation is not animated.
+        scale_factors : ndarray or None
+            Animated scale, or None if scale is not animated.
+        parent_matrix : ndarray or None
+            The parent animation's transform, if there is one.
+        """
+        if (
+            position is not None
+            and rotation_quat is not None
+            and scale_factors is not None
+        ):
+            matrix = compose_transform_matrix(
+                position=position,
+                rotation_quat=rotation_quat,
+                scale_factors=scale_factors,
+                parent_matrix=parent_matrix,
+            )
+            for actor in self.actors:
+                actor.local.matrix = matrix
+            return
+
+        for actor in self.actors:
+            cached = self._base_transforms.get(actor)
+            current = np.array(actor.local.matrix)
+            moved = cached is None or (
+                parent_matrix is None and not np.array_equal(current, cached[1])
+            )
+            if moved:
+                base = (
+                    np.array(actor.local.position),
+                    np.array(actor.local.rotation),
+                    np.array(actor.local.scale),
+                )
+            else:
+                base = cached[0]
+            actor.local.matrix = compose_transform_matrix(
+                position=base[0] if position is None else position,
+                rotation_quat=base[1] if rotation_quat is None else rotation_quat,
+                scale_factors=base[2] if scale_factors is None else scale_factors,
+                parent_matrix=parent_matrix,
+            )
+            self._base_transforms[actor] = (base, np.array(actor.local.matrix))
+
+    def _run_callbacks(self, time):
+        """
+        Call the per-property and general update callbacks.
+
+        Parameters
+        ----------
+        time : float
+            The time the animation was updated at.
+        """
         for attrib in self._data:
             callbacks = self._data.get(attrib, {}).get("callbacks", [])
             if callbacks != [] and self.is_interpolatable(attrib):
@@ -1293,7 +1368,15 @@ class Animation:
         # Executing general callbacks that's not related to any attribute
         [callback(time) for callback in self._general_callbacks]
 
-        # Also update all child Animations.
+    def _update_child_animations(self, time):
+        """
+        Update all child animations.
+
+        Parameters
+        ----------
+        time : float
+            The time to update the child animations at.
+        """
         [animation.update_animation(time=time) for animation in self._animations]
 
     def record(self, fname, *, fps=30, speed=1.0, size=None, return_frames=False):
@@ -1603,27 +1686,26 @@ class CameraAnimation(Animation):
 
         self._current_timestamp = time
 
-        if self._camera is None:
-            return
-
-        if self.is_interpolatable("position"):
-            cam_pos = self.get_position(time)
-            self._camera.local.position = tuple(cam_pos)
-
-        if self.is_interpolatable("view_up"):
-            cam_up = self.get_view_up(time)
-            self._camera.local.reference_up = tuple(cam_up)
-
-        if self.is_interpolatable("focal"):
-            cam_foc = self.get_focal(time)
-            self._camera.look_at(tuple(cam_foc))
-
-        if self.is_interpolatable("rotation"):
-            rot_quat = self.get_rotation(time, as_quat=True)
-            rot_mat = np.identity(4, dtype=np.float32)
-            rot_mat[:3, :3] = transform.Rotation.from_quat(rot_quat).as_matrix()
+        if self._camera is not None:
             if self.is_interpolatable("position"):
-                rot_mat[:3, 3] = self.get_position(time)
-            self._camera.local.matrix = rot_mat
+                cam_pos = self.get_position(time)
+                self._camera.local.position = tuple(cam_pos)
 
-        [callback(time) for callback in self._general_callbacks]
+            if self.is_interpolatable("view_up"):
+                cam_up = self.get_view_up(time)
+                self._camera.local.reference_up = tuple(cam_up)
+
+            if self.is_interpolatable("focal"):
+                cam_foc = self.get_focal(time)
+                self._camera.look_at(tuple(cam_foc))
+
+            if self.is_interpolatable("rotation"):
+                rot_quat = self.get_rotation(time, as_quat=True)
+                rot_mat = np.identity(4, dtype=np.float32)
+                rot_mat[:3, :3] = transform.Rotation.from_quat(rot_quat).as_matrix()
+                if self.is_interpolatable("position"):
+                    rot_mat[:3, 3] = self.get_position(time)
+                self._camera.local.matrix = rot_mat
+
+        self._run_callbacks(time)
+        self._update_child_animations(time)

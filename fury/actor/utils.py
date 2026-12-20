@@ -4,10 +4,8 @@ import numpy as np
 from scipy import sparse
 
 from fury.lib import (
-    AffineTransform,
     Buffer,
     GfxGroup,
-    RecursiveTransform,
     WorldObject,
     gfx_wgpu,
 )
@@ -61,7 +59,51 @@ def set_group_opacity(group, opacity):
     opacity = validate_opacity(opacity)
 
     for child in group.children:
-        child.material.opacity = opacity
+        if isinstance(child, GfxGroup) or child.material is not None:
+            set_opacity(child, opacity)
+
+
+def _first_opacity(group):
+    """
+    Find the opacity of the first descendant with a material.
+
+    Parameters
+    ----------
+    group : Group
+        The group of actors, which may contain nested groups.
+
+    Returns
+    -------
+    float or None
+        The opacity, or None when no descendant has a material.
+    """
+    for child in group.children:
+        if isinstance(child, GfxGroup):
+            nested = _first_opacity(child)
+            if nested is not None:
+                return nested
+        elif child.material is not None:
+            return child.material.opacity
+    return None
+
+
+def get_group_opacity(group):
+    """
+    Get the opacity of the first actor with a material in a group.
+
+    Parameters
+    ----------
+    group : Group
+        The group of actors, which may contain nested groups.
+
+    Returns
+    -------
+    float
+        The opacity of the first descendant that has a material, or 1.0 when
+        there is none.
+    """
+    opacity = _first_opacity(group)
+    return 1.0 if opacity is None else opacity
 
 
 def set_opacity(actor, opacity):
@@ -218,22 +260,19 @@ def apply_affine_to_actor(actor, affine):
     if not isinstance(affine, np.ndarray) or affine.shape != (4, 4):
         raise ValueError("affine must be a 4x4 numpy array.")
 
-    affine_transform = AffineTransform(
-        state_basis="matrix", matrix=affine, is_camera_space=True
-    )
-    recursive_transform = RecursiveTransform(affine_transform)
-    actor.local = affine_transform
-    actor.world = recursive_transform
+    actor.local.state_basis = "matrix"
+    actor.local.matrix = affine
 
 
 def read_buffer(buffer, *, sync_cpu=True):
     """
-    Read the contents of a wgpu buffer into a NumPy array.
+    Read the contents of a GPU-resident pygfx buffer into a NumPy array.
 
     Parameters
     ----------
-    buffer : wgpu.Buffer
-        The buffer to read from.
+    buffer : Buffer
+        The pygfx buffer to read from. It must have been uploaded by a render and
+        have ``COPY_SRC`` usage.
     sync_cpu : bool, optional
         Whether to synchronize the CPU data with the GPU data. If True and the
         buffer has a CPU-side data array, it will be updated with the contents of
@@ -242,19 +281,32 @@ def read_buffer(buffer, *, sync_cpu=True):
     Returns
     -------
     np.ndarray
-        The contents of the buffer as a NumPy array.
+        The contents of the buffer, shaped and typed like its CPU-side data when
+        that exists, otherwise a flat float32 array.
+
+    Raises
+    ------
+    ValueError
+        If ``buffer`` is not a pygfx buffer, or has not been uploaded to the GPU
+        yet because nothing has rendered it.
     """
     if not isinstance(buffer, Buffer):
-        raise ValueError("Expected a wgpu.Buffer instance.")
+        raise ValueError("Expected a pygfx Buffer instance.")
+
+    gpu_object = buffer._wgpu_object
+    if gpu_object is None:
+        raise ValueError(
+            "The buffer has not been uploaded to the GPU yet; render the scene "
+            "before reading it back."
+        )
 
     wgpu_device = gfx_wgpu.get_shared().device
-    raw = wgpu_device.queue.read_buffer(buffer)
-    cpu_shape = buffer.data.shape if buffer.data is not None else None
-    gpu_buffer = (
-        np.frombuffer(raw, dtype=np.float32).reshape(cpu_shape).copy()
-        if cpu_shape is not None
-        else np.frombuffer(raw, dtype=np.float32)
-    )
+    raw = wgpu_device.queue.read_buffer(gpu_object)
+    dtype = buffer.data.dtype if buffer.data is not None else np.float32
+    flat = np.frombuffer(raw, dtype=dtype)
+    if buffer.data is not None:
+        flat = flat[: buffer.data.size].reshape(buffer.data.shape)
+    gpu_buffer = flat.copy()
 
     if sync_cpu and buffer.data is not None:
         np.asarray(buffer.data)[...] = gpu_buffer

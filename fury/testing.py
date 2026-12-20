@@ -198,9 +198,13 @@ def assert_arrays_equal(arrays1, arrays2):
     Raises
     ------
     AssertionError
-        If any corresponding arrays are not equal.
+        If the sequences differ in length or any corresponding arrays are not
+        equal.
     """
-    for arr1, arr2 in zip(arrays1, arrays2, strict=False):
+    assert len(arrays1) == len(arrays2), (
+        f"Sequences differ in length: {len(arrays1)} != {len(arrays2)}"
+    )
+    for arr1, arr2 in zip(arrays1, arrays2, strict=True):
         assert_array_equal(arr1, arr2)
 
 

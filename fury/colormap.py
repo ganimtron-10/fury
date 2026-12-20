@@ -344,6 +344,36 @@ def get_cmap(name):
     return simple_cmap
 
 
+def _scale_to_unit_range(values):
+    """
+    Scale values to [0, 1] using only their finite range.
+
+    Parameters
+    ----------
+    values : ndarray
+        Values to scale. NaN entries stay NaN.
+
+    Returns
+    -------
+    ndarray, same shape as ``values``
+        Finite values mapped linearly from their minimum to their maximum, or
+        to 0.5 when they are all equal. Positive and negative infinity map to
+        1 and 0.
+    """
+    scaled = np.full(values.shape, np.nan)
+    finite = np.isfinite(values)
+    if finite.any():
+        low = values[finite].min()
+        high = values[finite].max()
+        if low == high:
+            scaled[finite] = 0.5
+        else:
+            scaled[finite] = (values[finite] - low) / (high - low)
+    scaled[values == np.inf] = 1.0
+    scaled[values == -np.inf] = 0.0
+    return scaled
+
+
 def create_colormap(v, *, name="plasma", auto=True, hsv_range=None):
     """
     Create colors from a specific colormap.
@@ -361,7 +391,9 @@ def create_colormap(v, *, name="plasma", auto=True, hsv_range=None):
         installed. For example, we suggest using 'plasma', 'viridis' or
         'inferno'. Ignored when ``hsv_range`` is given.
     auto : bool, optional
-        If True, v is interpolated to [0, 1] from v.min() to v.max().
+        If True, the finite values of v are interpolated to [0, 1] from their
+        minimum to their maximum. Infinite values clip to the ends of the
+        colormap, and a constant array maps to its middle.
     hsv_range : tuple of three (low, high) pairs, optional
         Hue, saturation and value ramps, each in [0, 1], from ``v = 0`` to
         ``v = 1``. Replaces ``name`` when given.
@@ -370,7 +402,7 @@ def create_colormap(v, *, name="plasma", auto=True, hsv_range=None):
     -------
     ndarray, shape (N, 3) or v.shape + (3,)
         RGB colors corresponding to the input values; N-D shapes only with
-        ``hsv_range``.
+        ``hsv_range``. NaN entries are black.
 
     Raises
     ------
@@ -403,14 +435,18 @@ def create_colormap(v, *, name="plasma", auto=True, hsv_range=None):
             f"hsv_range must hold hue, saturation and value ramps, got {hsv_range}."
         )
 
+    missing = np.isnan(v)
     if auto:
-        v = np.interp(v, [v.min(), v.max()], [0, 1])
+        v = _scale_to_unit_range(v)
     else:
         v = np.clip(v, 0, 1)
+    v = np.where(missing, 0.0, v)
 
     if hsv_range is not None:
         hsv = np.stack([np.interp(v, [0, 1], ramp) for ramp in hsv_range], axis=-1)
-        return hsv2rgb(hsv)
+        rgb = hsv2rgb(hsv)
+        rgb[missing] = 0.0
+        return rgb
 
     # For backwards compatibility with lowercase names
     newname = lowercase_cm_name.get(name) or name
@@ -422,6 +458,7 @@ def create_colormap(v, *, name="plasma", auto=True, hsv_range=None):
 
     rgba = colormap(v)
     rgb = rgba[:, :3].copy()
+    rgb[missing] = 0.0
     return rgb
 
 

@@ -1,6 +1,16 @@
+import asyncio
+from contextlib import contextmanager
+import functools
+import gzip
+import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from os.path import join as pjoin
+import tarfile
+import threading
+from urllib.parse import quote
+import zipfile
 
 import numpy as np
 import numpy.testing as npt
@@ -13,6 +23,7 @@ from fury.data import (
     read_viz_gltf,
     read_viz_icons,
 )
+from fury.data.fetcher import _download_gltf_files, _make_fetcher, fetch_data
 from fury.io import load_image
 
 if "FURY_HOME" in os.environ:
@@ -137,3 +148,167 @@ def test_fetch_viz_lucide_icons():
 def test_read_viz_icons_rejects_a_missing_lucide_icon():
     with pytest.raises(FileNotFoundError, match=r"lucide\.dev/icons"):
         read_viz_icons(fname="play3.png")
+
+
+@contextmanager
+def serve_directory(directory):
+    handler = functools.partial(SimpleHTTPRequestHandler, directory=str(directory))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def sha_of(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_fetch_data_without_sha_keeps_an_existing_file(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "a.txt").write_text("first")
+    dest = tmp_path / "dest"
+    files = {"a.txt": ((source / "a.txt").as_uri(), None)}
+
+    fetch_data(files, str(dest))
+    (source / "a.txt").write_text("second")
+    fetch_data(files, str(dest))
+
+    assert (dest / "a.txt").read_text() == "first"
+
+
+def test_fetcher_unzips_a_zip_archive(tmp_path):
+    served = tmp_path / "served"
+    served.mkdir()
+    with zipfile.ZipFile(served / "ok.zip", "w") as archive:
+        archive.writestr("inner/data.txt", "zipped")
+    dest = tmp_path / "dest"
+
+    with serve_directory(served) as url:
+        fetcher = _make_fetcher(
+            "fetch_zip",
+            str(dest),
+            url,
+            ["ok.zip"],
+            ["ok.zip"],
+            sha_list=[sha_of(served / "ok.zip")],
+            unzip=True,
+        )
+        fetcher()
+
+    assert (dest / "inner" / "data.txt").read_text() == "zipped"
+
+
+def test_fetcher_unzips_a_plain_gz_file(tmp_path):
+    served = tmp_path / "served"
+    served.mkdir()
+    with gzip.open(served / "data.txt.gz", "wb") as archive:
+        archive.write(b"gzipped")
+    dest = tmp_path / "dest"
+
+    with serve_directory(served) as url:
+        fetcher = _make_fetcher(
+            "fetch_gz",
+            str(dest),
+            url,
+            ["data.txt.gz"],
+            ["data.txt.gz"],
+            sha_list=[sha_of(served / "data.txt.gz")],
+            unzip=True,
+        )
+        fetcher()
+
+    assert (dest / "data.txt").read_bytes() == b"gzipped"
+
+
+def test_fetcher_unzips_a_tar_gz_archive(tmp_path):
+    served = tmp_path / "served"
+    served.mkdir()
+    member = tmp_path / "member.txt"
+    member.write_text("tarred")
+    with tarfile.open(served / "ok.tar.gz", "w:gz") as archive:
+        archive.add(member, arcname="member.txt")
+    dest = tmp_path / "dest"
+
+    with serve_directory(served) as url:
+        fetcher = _make_fetcher(
+            "fetch_tar",
+            str(dest),
+            url,
+            ["ok.tar.gz"],
+            ["ok.tar.gz"],
+            sha_list=[sha_of(served / "ok.tar.gz")],
+            unzip=True,
+        )
+        fetcher()
+
+    assert (dest / "member.txt").read_text() == "tarred"
+
+
+def test_fetcher_rejects_unknown_archive_extensions(tmp_path):
+    served = tmp_path / "served"
+    served.mkdir()
+    (served / "data.rar").write_bytes(b"not an archive")
+    dest = tmp_path / "dest"
+
+    with serve_directory(served) as url:
+        fetcher = _make_fetcher(
+            "fetch_rar", str(dest), url, ["data.rar"], ["data.rar"], unzip=True
+        )
+        with pytest.raises(ValueError, match="not recognized"):
+            fetcher()
+
+
+def test_gltf_files_with_spaces_are_saved_under_their_decoded_names(tmp_path):
+    served = tmp_path / "served"
+    served.mkdir()
+    names = ["Box With Spaces.bin", "Box With Spaces.gltf", "Normal Map.png"]
+    for name in names:
+        (served / name).write_bytes(b"payload " + name.encode())
+
+    async def download():
+        with serve_directory(served) as url:
+            entries = [
+                {
+                    "download_url": url + quote(name),
+                    "size": len(b"payload " + name.encode()),
+                }
+                for name in names
+            ]
+            return await _download_gltf_files(entries, str(tmp_path / "model"))
+
+    f_names, folder = asyncio.run(download())
+
+    assert f_names == names
+    assert sorted(os.listdir(folder)) == sorted(names)
+    for name in names:
+        assert (tmp_path / "model" / name).read_bytes() == b"payload " + name.encode()
+
+
+def test_zip_members_cannot_escape_the_destination(tmp_path):
+    served = tmp_path / "served"
+    served.mkdir()
+    with zipfile.ZipFile(served / "evil.zip", "w") as archive:
+        archive.writestr("../escaped.txt", "outside")
+        archive.writestr("safe.txt", "inside")
+    dest = tmp_path / "dest"
+
+    with serve_directory(served) as url:
+        fetcher = _make_fetcher(
+            "fetch_evil",
+            str(dest),
+            url,
+            ["evil.zip"],
+            ["evil.zip"],
+            sha_list=[sha_of(served / "evil.zip")],
+            unzip=True,
+        )
+        fetcher()
+
+    assert (dest / "safe.txt").read_text() == "inside"
+    assert not (tmp_path / "escaped.txt").exists()

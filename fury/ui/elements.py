@@ -304,7 +304,8 @@ class TexturedButton2D(Button2D):
     ----------
     states : dict
         A mapping of state names to what the button shows in that state. Each
-        value is either an image file path, or a dictionary describing a Lucide
+        value is either an image file path, a texture that is already loaded
+        (shared as it is), or a dictionary describing a Lucide
         icon: ``{"icon": "heart", "color": "#F43F5E"}``. ``"icon"`` is the icon
         name without extension and ``"color"`` its color, in any form accepted by
         :func:`~fury.colormap.normalize_colors`, defaulting to the Lucide grey.
@@ -333,14 +334,16 @@ class TexturedButton2D(Button2D):
         self.texture_map = self._load_textures(states)
         super().__init__(position=position, size=size, is_toggle=is_toggle)
 
-    def _load_textures(self, states):
+    @staticmethod
+    def _load_textures(states):
         """
         Load state images and icons into PyGfx textures.
 
         Parameters
         ----------
         states : dict
-            Dictionary of state names to image file paths or icon dictionaries.
+            Dictionary of state names to image file paths, icon dictionaries or
+            already loaded Texture objects, which are used as they are.
 
         Returns
         -------
@@ -349,7 +352,9 @@ class TexturedButton2D(Button2D):
         """
         loaded = {}
         for name, state in states.items():
-            if isinstance(state, dict):
+            if isinstance(state, Texture):
+                loaded[name] = state
+            elif isinstance(state, dict):
                 if "icon" not in state:
                     raise ValueError(f"State {name!r} has no 'icon' key: {state!r}.")
                 filled = name in ("selected", "pressed-selected")
@@ -673,7 +678,7 @@ class LineSlider2D(Slider2D):
         self.handle.on_left_mouse_button_dragged = self.handle_move_callback
         self.handle.on_left_mouse_button_released = self.handle_release_callback
 
-        self._children.extend([self.track, self.handle, self.text])
+        self._children.append(self.track)
 
     def _get_actors(self):
         """
@@ -913,6 +918,8 @@ class PlaybackPanel(UI):
         self.panel.background.on_left_mouse_button_pressed = self.left_button_pressed
         self.panel.background.on_left_mouse_button_dragged = self.left_button_dragged
 
+        self._children.extend([self.panel, self._progress_bar, self.time_text])
+
     def _update_actors_position(self):
         """Update internal actor positions."""
         pos = self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
@@ -931,8 +938,6 @@ class PlaybackPanel(UI):
             x_anchor=Anchor.LEFT,
             y_anchor=Anchor.CENTER,
         )
-
-        self._children.extend([self.panel, self._progress_bar, self.time_text])
 
     def _get_actors(self):
         """
@@ -1398,12 +1403,10 @@ class TextBox2D(UI):
         Returns
         -------
         list
-            List of actors from all child UI components.
+            Empty list as this UI uses other UI elements as children
+            instead of direct actors.
         """
-        actors = []
-        for child in self._children:
-            actors.extend(child.actors)
-        return actors
+        return []
 
     def _get_size(self):
         """
@@ -1891,7 +1894,7 @@ class LineDoubleSlider2D(UI):
         self.on_value_changed = lambda ui: None
         self.on_moving_slider = lambda ui: None
 
-        self._values = [np.clip(v, min_value, max_value) for v in initial_values]
+        self._values = sorted(np.clip(v, min_value, max_value) for v in initial_values)
         range_val = max_value - min_value
         self._ratios = [(v - min_value) / range_val for v in self._values]
 
@@ -2078,6 +2081,7 @@ class LineDoubleSlider2D(UI):
         dist1 = abs(ratio - self._ratios[1])
 
         idx = 0 if dist0 < dist1 else 1
+        self.handle_down(idx)
         self.handle_move_callback(event, idx=idx)
 
     def handle_move_callback(self, event, *, idx=None):
@@ -2125,8 +2129,9 @@ class LineDoubleSlider2D(UI):
             self.max_value - self.min_value
         )
 
-        self.on_moving_slider(self)
         self._update_actors_position()
+        self.on_change(self)
+        self.on_moving_slider(self)
 
     def handle_release_callback(self, event, *, idx=None):
         """
@@ -2168,11 +2173,14 @@ class LineDoubleSlider2D(UI):
         val : float
             The minimum value.
         """
+        if not np.isfinite(val):
+            raise ValueError(f"min_value must be finite, got {val}.")
         if val >= self._max_value:
             raise ValueError(
                 f"min_value ({val}) must be less than max_value ({self._max_value})."
             )
         self._min_value = val
+        self._clamp_values_to_range()
 
     @property
     def max_value(self):
@@ -2196,11 +2204,72 @@ class LineDoubleSlider2D(UI):
         val : float
             The maximum value.
         """
+        if not np.isfinite(val):
+            raise ValueError(f"max_value must be finite, got {val}.")
         if val <= self._min_value:
             raise ValueError(
                 f"max_value ({val}) must be greater than min_value ({self._min_value})."
             )
         self._max_value = val
+        self._clamp_values_to_range()
+
+    def _ratio_of(self, value):
+        """
+        Convert a value to its position along the slider.
+
+        Parameters
+        ----------
+        value : float
+            A value within ``[min_value, max_value]``.
+
+        Returns
+        -------
+        float
+            The value as a ratio in ``[0, 1]``.
+        """
+        return (value - self.min_value) / (self.max_value - self.min_value)
+
+    def _clamp_values_to_range(self):
+        """Keep both values inside the range and refresh their ratios."""
+        previous = list(self._values)
+        self._values = [
+            float(np.clip(value, self.min_value, self.max_value))
+            for value in self._values
+        ]
+        self._ratios = [self._ratio_of(value) for value in self._values]
+        self._update_actors_position()
+        if self._values != previous:
+            self.on_value_changed(self)
+            self.on_change(self)
+            self.on_moving_slider(self)
+
+    def _set_handle_value(self, idx, val):
+        """
+        Set the value of one handle without crossing the other handle.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the handle (0 for left/bottom, 1 for right/top).
+        val : float
+            The new value. It is clamped to the slider range and to the
+            value of the other handle, as dragging does.
+
+        Raises
+        ------
+        ValueError
+            If ``val`` is not a finite number.
+        """
+        if not np.isfinite(val):
+            raise ValueError(f"The value of a handle must be finite, got {val}.")
+        lower = self.min_value if idx == 0 else self._values[0]
+        upper = self._values[1] if idx == 0 else self.max_value
+        self._values[idx] = float(np.clip(val, lower, upper))
+        self._ratios[idx] = self._ratio_of(self._values[idx])
+        self._update_actors_position()
+        self.on_value_changed(self)
+        self.on_change(self)
+        self.on_moving_slider(self)
 
     @property
     def left_disk_value(self):
@@ -2224,12 +2293,7 @@ class LineDoubleSlider2D(UI):
         val : float
             The new value.
         """
-        val = np.clip(val, self.min_value, self.max_value)
-        self._values[0] = val
-        range_val = self.max_value - self.min_value
-        self._ratios[0] = (val - self.min_value) / range_val if range_val != 0 else 0
-        self.on_moving_slider(self)
-        self._update_actors_position()
+        self._set_handle_value(0, val)
 
     @property
     def right_disk_value(self):
@@ -2253,12 +2317,7 @@ class LineDoubleSlider2D(UI):
         val : float
             The new value.
         """
-        val = np.clip(val, self.min_value, self.max_value)
-        self._values[1] = val
-        range_val = self.max_value - self.min_value
-        self._ratios[1] = (val - self.min_value) / range_val if range_val != 0 else 0
-        self.on_moving_slider(self)
-        self._update_actors_position()
+        self._set_handle_value(1, val)
 
 
 class RingSlider2D(Slider2D):
@@ -2387,6 +2446,7 @@ class RingSlider2D(Slider2D):
             shape=shape,
             z_order=z_order,
         )
+        self.set_position(center, x_anchor=Anchor.CENTER, y_anchor=Anchor.CENTER)
 
         self.value = initial_value
 
@@ -2794,10 +2854,11 @@ class ButtonGroup(UI):
         """Set up this UI component."""
         self.options = {}
         self._label_by_button = {}
+        textures = TexturedButton2D._load_textures(self.button_states)
 
         for label in self.labels:
             button = TexturedButton2D(
-                states=self.button_states,
+                states=textures,
                 size=self.button_size,
                 is_toggle=True,
             )
@@ -2806,8 +2867,10 @@ class ButtonGroup(UI):
                 font_size=self.font_size,
                 font_family=self.font_family,
                 color=self.text_color,
+                bg_color=(0, 0, 0),
                 dynamic_bbox=True,
             )
+            text.background.opacity = 0.0
             # A dynamic_bbox text only knows its true width after the first
             # render; force the layout now so options don't overlap.
             self._measure_text(text)
@@ -3178,15 +3241,26 @@ class RadioButton(ButtonGroup):
         label : str
             The label of the option that was clicked.
         """
+        selected_button, _ = self.options[label]
         for other in self.labels:
             if other == label:
                 continue
             other_button, _ = self.options[other]
             other_button.toggled = False
 
-        selected_button, _ = self.options[label]
         selected_button.toggled = True
         self._checked_labels = [label]
+
+    def select(self, label):
+        """
+        Select the option and clear the others.
+
+        Parameters
+        ----------
+        label : str
+            The label of the option to select.
+        """
+        self._handle_option_change(label)
 
 
 class ComboBox2D(UI):
@@ -3696,7 +3770,7 @@ class ListBox2D(UI):
         self.multiselection = multiselection
         self.last_selection_idx = 0
         self.reverse_scrolling = reverse_scrolling
-        super().__init__()
+        super().__init__(position=position)
 
         denom = len(self.values) - self.nb_slots
         if not denom:
@@ -3710,7 +3784,6 @@ class ListBox2D(UI):
         self.scroll_bar.color = self.scroll_bar_inactive_color
         self.scroll_bar.opacity = self.background_opacity
 
-        self.position = position
         self.scroll_init_position = 0
         self.update()
 
@@ -3985,6 +4058,23 @@ class ListBox2D(UI):
             slot.set_visibility(False)
             slot.resize((self.slot_width, 0))
             slot.deselect()
+
+    def set_visibility(self, visibility):
+        """
+        Set the visibility of the list box.
+
+        Showing it again keeps the slots without a value and the scroll bar
+        hidden when there is nothing to scroll.
+
+        Parameters
+        ----------
+        visibility : bool
+            Whether the list box is visible or not.
+        """
+        super().set_visibility(visibility)
+        if visibility:
+            self.update()
+            self.update_scrollbar()
 
     def update_scrollbar(self):
         """Change the scroll-bar height when the values change."""

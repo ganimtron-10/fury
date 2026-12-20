@@ -94,3 +94,16 @@ def test_warn_on_args_to_kwargs():
     npt.assert_raises(TypeError, func, 1, 3)
 
     fury.__version__ = FURY_CURRENT_VERSION
+
+
+def test_warn_on_args_to_kwargs_propagates_inner_type_error():
+    @warn_on_args_to_kwargs()
+    def func(a, *, b=1):
+        raise TypeError("inner failure")
+
+    with pytest.raises(TypeError, match="inner failure"):
+        func(1, b=2)
+    with pytest.raises(TypeError, match="inner failure"):
+        func(1)
+    with pytest.raises(TypeError):
+        func(1, 2, 3, 4)

@@ -93,17 +93,12 @@ fn impostor_phong(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, 
 
     var emissive_color = srgb2physical(u_material.emissive_color.rgb) * u_material.emissive_intensity;
 
-    var physical_color = reflected_light.direct_diffuse +
+    let physical_color = reflected_light.direct_diffuse +
         reflected_light.direct_specular +
         reflected_light.indirect_diffuse +
         reflected_light.indirect_specular +
         emissive_color;
 
-    if (all(physical_color == vec3<f32>(0.0))) {
-        let fallback_light = normalize(vec3<f32>(0.3, 0.5, 0.8));
-        let fallback_diffuse = max(dot(normal, fallback_light), 0.0);
-        physical_color = physical_albedo * clamp(0.3 + 0.7 * fallback_diffuse, 0.0, 1.0);
-    }
     return physical_color;
 }
 $$ endif

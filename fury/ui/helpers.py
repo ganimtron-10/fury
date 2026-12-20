@@ -4,6 +4,8 @@ from enum import StrEnum
 
 import numpy as np
 
+from fury.ui.context import UIContext
+
 
 class Anchor(StrEnum):
     """Enum for Position Anchor Points."""
@@ -253,3 +255,46 @@ def get_anchor_to_multiplier():
         Anchor.BOTTOM.value: 1.0,
         Anchor.CENTER.value: 0.5,
     }
+
+
+def add_ui_to_scene(ui_scene, ui_obj):
+    """
+    Recursively traverse and add UI hierarchy to the UI scene.
+
+    Parameters
+    ----------
+    ui_scene : GfxScene
+        Scene dedicated to UI elements.
+    ui_obj : UI
+        UI element to add into scene.
+    """
+    ui_obj._ui_scene = ui_scene
+    if ui_obj.actors:
+        ui_scene.add(*ui_obj.actors)
+
+    for child in ui_obj._children:
+        add_ui_to_scene(ui_scene, child)
+
+
+def remove_ui_from_scene(ui_scene, ui_obj):
+    """
+    Recursively traverse and remove UI hierarchy from the UI scene.
+
+    Parameters
+    ----------
+    ui_scene : GfxScene
+        Scene dedicated to UI elements.
+    ui_obj : UI
+        UI element to be removed from the scene.
+    """
+    ui_obj._ui_scene = None
+    if ui_obj.actors:
+        ui_scene.remove(*ui_obj.actors)
+
+    ui_obj.reset_interaction_state()
+    if UIContext.active_ui is ui_obj:
+        ui_obj.on_blur(None)
+        UIContext.active_ui = None
+
+    for child in ui_obj._children:
+        remove_ui_from_scene(ui_scene, child)

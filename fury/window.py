@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from functools import reduce
 import logging
 import os
-import sys
 import time
 
 from PIL.Image import fromarray as image_from_array
@@ -62,7 +61,7 @@ from fury.motion import Animation, CameraAnimation, Timeline
 from fury.optpkg import optional_package
 from fury.ui import UI, Icon2D, Loader2D, UIContext
 from fury.ui.context import UIContextState
-from fury.ui.helpers import Anchor
+from fury.ui.helpers import Anchor, add_ui_to_scene, remove_ui_from_scene
 
 cv2, have_cv2, _ = optional_package(
     "cv2",
@@ -118,6 +117,7 @@ class Scene(GfxGroup):
         self.ui_camera = ScreenCoordsCamera()
         self.ui_scene.add(self.ui_camera)
         self.ui_elements = []
+        self._cameras = []
 
         self._bg_color = background
         self._bg_actor = None
@@ -247,12 +247,41 @@ class Scene(GfxGroup):
         self._apply_env_map(self.main_scene)
         self.add(self._bg_actor)
 
+    def _attach_camera(self, camera):
+        """
+        Add a camera, and the light it carries, to the scene.
+
+        Parameters
+        ----------
+        camera : Camera
+            Camera created for a screen that views this scene.
+        """
+        if camera not in self._cameras:
+            self._cameras.append(camera)
+        self.main_scene.add(camera)
+
+    def _detach_camera(self, camera):
+        """
+        Remove a camera added with ``_attach_camera`` from the scene.
+
+        Parameters
+        ----------
+        camera : Camera
+            Camera to remove. Cameras that were not attached are ignored.
+        """
+        if camera in self._cameras:
+            self._cameras.remove(camera)
+            self.main_scene.remove(camera)
+
     def clear(self):
         """Remove all actors from the scene, keeping background and lights."""
         self.main_scene.clear()
         self.main_scene.add(self._bg_actor)
         self.main_scene.add(*self.lights)
+        self.main_scene.add(*self._cameras)
 
+        for ui_obj in self.ui_elements:
+            remove_ui_from_scene(self.ui_scene, ui_obj)
         self.ui_elements.clear()
         self.ui_scene.clear()
         self.ui_scene.add(self.ui_camera)
@@ -268,6 +297,8 @@ class Scene(GfxGroup):
         """
         for obj in objects:
             if isinstance(obj, UI):
+                if obj in self.ui_elements:
+                    continue
                 self.ui_elements.append(obj)
                 add_ui_to_scene(self.ui_scene, obj)
             elif isinstance(obj, GfxScene):  # type: ignore [misc]
@@ -309,6 +340,37 @@ class Screen:
     scene: Scene
     camera: Camera
     controller: Controller
+
+    def __post_init__(self):
+        """Start without a remembered camera pose."""
+        self._framed_pose = None
+
+    def _camera_pose(self):
+        """
+        Return the camera's world matrix.
+
+        Returns
+        -------
+        ndarray
+            The 4x4 world matrix of the camera.
+        """
+        return np.array(self.camera.world.matrix)
+
+    def update_view(self):
+        """
+        Update the camera after the viewport changed.
+
+        The camera frames the scene as long as it still sits where this method
+        last put it, so scenes filled after the window was created are framed
+        when the window first appears. Once the camera has been moved, only its
+        aspect ratio follows the viewport, which the camera does by itself, and
+        the view is kept.
+        """
+        if self._framed_pose is None or np.allclose(
+            self._camera_pose(), self._framed_pose
+        ):
+            update_camera(self.camera, size=self.size, target=self.scene)
+            self._framed_pose = self._camera_pose()
 
     @property
     def size(self):
@@ -359,40 +421,41 @@ class Screen:
         self.viewport.rect = value
 
 
-def add_ui_to_scene(ui_scene, ui_obj):
+def _save_snapshot_array(arr, fname):
     """
-    Recursively traverse and add UI hierarchy to the UI scene.
+    Save an RGBA snapshot to an image file.
+
+    The alpha channel is dropped for jpeg files, which cannot store it.
 
     Parameters
     ----------
-    ui_scene : GfxScene
-        Scene dedicated to UI elements.
-    ui_obj : UI
-        UI element to add into scene.
+    arr : ndarray
+        RGBA image array of shape (H, W, 4).
+    fname : str or path-like
+        Output file name. The format follows the extension.
     """
-    if ui_obj.actors:
-        ui_scene.add(*ui_obj.actors)
+    fname = os.fspath(fname)
+    if os.path.splitext(fname)[1].lower() in (".jpg", ".jpeg"):
+        arr = arr[..., :3]
+    image_from_array(arr).save(fname)
 
-    for child in ui_obj._children:
-        add_ui_to_scene(ui_scene, child)
 
-
-def remove_ui_from_scene(ui_scene, ui_obj):
+def _copy_camera_view(source, target):
     """
-    Recursively traverse and remove UI hierarchy from the UI scene.
+    Give a camera the position, orientation and lens of another camera.
 
     Parameters
     ----------
-    ui_scene : GfxScene
-        Scene dedicated to UI elements.
-    ui_obj : UI
-        UI element to be removed from the scene.
+    source : Camera
+        The camera whose view is copied.
+    target : Camera
+        The camera that receives the view. Lens settings are copied only
+        between perspective and orthographic cameras.
     """
-    if ui_obj.actors:
-        ui_scene.remove(*ui_obj.actors)
-
-    for child in ui_obj._children:
-        remove_ui_from_scene(ui_scene, child)
+    if isinstance(source, PerspectiveCamera) and isinstance(target, PerspectiveCamera):
+        target.set_state(source.get_state())
+    else:
+        target.local.matrix = np.array(source.world.matrix)
 
 
 def create_screen(
@@ -438,13 +501,13 @@ def create_screen(
         # one child short of the threshold update_camera uses to decide there
         # is something to frame, so camera_light=False silently skipped
         # framing and left the camera at the origin.
-        scene.add(camera)
+        scene._attach_camera(camera)
 
     if controller is None:
         controller = TrackballController(camera, register_events=vp)
 
     screen = Screen(vp, scene, camera, controller)
-    update_camera(camera, size=screen.size, target=scene)
+    screen.update_view()
     return screen
 
 
@@ -610,7 +673,7 @@ def update_viewports(screens, screen_bbs):
     """
     for screen, screen_bb in zip(screens, screen_bbs, strict=False):
         screen.bounding_box = screen_bb
-        update_camera(screen.camera, size=screen.size, target=screen.scene)
+        screen.update_view()
 
 
 def render_screens(renderer, screens, *, stats=None, is_dirty=False, overlay=None):
@@ -641,6 +704,15 @@ def render_screens(renderer, screens, *, stats=None, is_dirty=False, overlay=Non
                 is_dirty or hasattr(ui_element, "dynamic_bbox")
             ):
                 ui_element.update_layout()
+
+        # UI coordinates are canvas-relative, but the UI camera only covers this
+        # screen's viewport. Shift it so a widget lands inside its own screen.
+        x, y, _, height = screen.viewport.rect
+        scene_root.ui_camera.local.position = (
+            x,
+            UIContext.canvas_size[1] - y - height,
+            0,
+        )
 
         screen.viewport.render(scene_root.main_scene, screen.camera, flush=False)
         screen.viewport.render(scene_root.ui_scene, scene_root.ui_camera, flush=False)
@@ -702,8 +774,9 @@ def calculate_screen_sizes(screens, size):
         if all(len(screen) == 4 for screen in screens):
             return screens
         else:
-            logging.error("Invalid screen bounding box format. Expected (x, y, w, h).")
-            sys.exit(1)
+            raise ValueError(
+                "Invalid screen bounding box format. Expected (x, y, w, h)."
+            )
 
     screen_bbs = []
 
@@ -842,6 +915,7 @@ class ShowManager:
         self._window_type = self._setup_window(window_type)
         self._is_dragging = False
         self._drag_target = None
+        self._controller_states = None
         self._drawing = False
         self._pencil = None
         self._pencil_scene = None
@@ -972,9 +1046,7 @@ class ShowManager:
             self._loader_generation += 1
             name = f"_fury_loader_{id(self)}_{self._loader_generation}"
         self._loader_callback_name = name
-        if self._is_dragging:
-            # The blocked pointer-up cannot re-enable controllers after the loader.
-            self._toggle_screen_controllers(disable=False)
+        self._toggle_screen_controllers(disable=False)
         self._loader_controller_states = [
             (screen.controller, screen.controller.enabled) for screen in self.screens
         ]
@@ -1047,6 +1119,7 @@ class ShowManager:
         UIContext.activate(self._ui_state)
         self._repeat_key_event = None
         self._is_dragging = False
+        self._toggle_screen_controllers(disable=False)
         self._drag_target = None
         self._stroke_screen = None
         self._stroke_actor = None
@@ -1076,6 +1149,7 @@ class ShowManager:
         if event["event_type"] == "close":
             # A closing (possibly garbage-collected) window must not become active.
             self._stop_loader(redraw=False)
+            self._detach_cameras()
             return
         UIContext.activate(self._ui_state)
         if not self.enable_events or self._loader_callback_name is not None:
@@ -1118,15 +1192,31 @@ class ShowManager:
 
     def _toggle_screen_controllers(self, disable):
         """
-        Toggle the enabled state for controllers across multiple screen viewports.
+        Disable the controllers of all screens, or give them back their state.
 
         Parameters
         ----------
         disable : bool
-            If True, deactivates the screen controllers; if False, enables them.
+            If True, the state of each controller is saved and the controllers
+            are deactivated. If False, each controller that is still deactivated
+            gets back the state it had before, so a controller the application
+            disabled stays disabled, and one a callback enabled stays enabled.
+            A callback that disables a controller during the press cannot be
+            told apart from the press itself, so it is undone on release.
         """
-        for screen in self.screens:
-            screen.controller.enabled = not (disable or self._drawing)
+        if disable:
+            if self._controller_states is None:
+                self._controller_states = [
+                    (screen.controller, screen.controller.enabled)
+                    for screen in self.screens
+                ]
+            for screen in self.screens:
+                screen.controller.enabled = False
+        elif self._controller_states is not None:
+            states, self._controller_states = self._controller_states, None
+            for controller, enabled in states:
+                if not controller.enabled:
+                    controller.enabled = enabled
 
     def _register_drag(self, event):
         """
@@ -1329,6 +1419,7 @@ class ShowManager:
             The size (width, height) of the window in pixels.
         """
         UIContext.activate(self._ui_state)
+        self._size = (int(round(size[0])), int(round(size[1])))
         self._on_resize(size)
         UIContext.canvas_size = size
         update_viewports(
@@ -1596,9 +1687,15 @@ class ShowManager:
         if scene is None and self.screens:
             scene = self.screens[0].scene
 
+        source = self.screens[0] if self.screens else None
+        if source is not None and scene is not source.scene:
+            source = None
+
         show_m = ShowManager(
             scene=scene, size=size, window_type="offscreen", pixel_ratio=1.0
         )
+        if source is not None:
+            _copy_camera_view(source.camera, show_m.screens[0].camera)
         if getattr(animation, "_scene", None) is None:
             animation.add_to_scene(show_m.screens[0].scene)
         camera_changes = self._setup_camera_animations(
@@ -1609,10 +1706,13 @@ class ShowManager:
         timestamps = [0.0]
         if duration > 0:
             timestamps = np.arange(0, duration, speed / fps).tolist()
+            if not np.isclose(timestamps[-1], duration):
+                timestamps.append(duration)
 
         frames = [] if return_frames else None
         writer = None
         timeline_state = None
+        hidden_lights = []
         if isinstance(animation, Timeline):
             timeline_state = (
                 animation.playing,
@@ -1622,6 +1722,14 @@ class ShowManager:
             if animation.playing:
                 animation.pause()
         try:
+            if source is not None:
+                hidden_lights = [
+                    light
+                    for light in source.camera.children
+                    if isinstance(light, DirectionalLight) and light.visible
+                ]
+                for light in hidden_lights:
+                    light.visible = False
             writer = cv2.VideoWriter(
                 fname,
                 cv2.VideoWriter_fourcc(*"mp4v"),
@@ -1642,6 +1750,8 @@ class ShowManager:
                     frames.append(frame)
                 writer.write(cv2.cvtColor(frame[:, :, :3], cv2.COLOR_RGB2BGR))
         finally:
+            for light in hidden_lights:
+                light.visible = True
             if writer is not None:
                 writer.release()
             for camera_animation, camera in camera_changes:
@@ -1653,7 +1763,7 @@ class ShowManager:
                     animation.play()
                 elif was_stopped:
                     animation.stop()
-            show_m.window.close()
+            show_m.close()
 
         return frames
 
@@ -2108,7 +2218,8 @@ class ShowManager:
         Set the camera controllers' state, unless drawing owns the camera.
 
         A visible loader keeps the controllers off; the state is applied when it
-        hides.
+        hides. While a UI element is pressed the controllers are off too, and the
+        state is applied when the pointer is released.
 
         Parameters
         ----------
@@ -2120,6 +2231,11 @@ class ShowManager:
             self._loader_controller_states = [
                 (controller, enabled)
                 for controller, _ in self._loader_controller_states
+            ]
+            return
+        if self._controller_states is not None:
+            self._controller_states = [
+                (controller, enabled) for controller, _ in self._controller_states
             ]
             return
         for screen in self.screens:
@@ -2343,18 +2459,12 @@ class ShowManager:
         """
         visible = screen is not None and not UIContext.hot_ui
         if visible:
-            x, y, _, height = screen.viewport.rect
             if self._pencil_scene is not screen.scene:
                 if self._pencil_scene is not None:
                     self._pencil_scene.remove(self._pencil)
                 screen.scene.add(self._pencil)
                 self._pencil_scene = screen.scene
-            # UI coordinates are canvas-relative while the overlay camera covers
-            # only this screen's viewport.
-            self._pencil.set_position(
-                (event.x - x, UIContext.canvas_size[1] - height + event.y - y),
-                y_anchor=Anchor.BOTTOM,
-            )
+            self._pencil.set_position((event.x, event.y), y_anchor=Anchor.BOTTOM)
         if visible != self._pencil.actor.visible:
             self._pencil.set_visibility(visible)
             _set_pointer_hidden(self.window, visible)
@@ -2398,8 +2508,7 @@ class ShowManager:
 
         arr = np.asarray(self.renderer.snapshot())
         if fname is not None:
-            img = image_from_array(arr)
-            img.save(fname)
+            _save_snapshot_array(arr, fname)
         return arr
 
     def _qt_snapshot(self, *, fname=None):
@@ -2431,7 +2540,7 @@ class ShowManager:
             self._qt_app.processEvents()
 
         for screen in self.screens:
-            update_camera(screen.camera, size=screen.size, target=screen.scene)
+            screen.update_view()
         self._draw_function()
         if self._qt_app is not None:
             self._qt_app.processEvents()
@@ -2477,7 +2586,7 @@ class ShowManager:
             arr[y0:y1, x0:x1] = render_arr[src_y0:src_y1, src_x0:src_x1]
 
         if fname is not None:
-            image_from_array(arr).save(fname)
+            _save_snapshot_array(arr, fname)
 
         return arr
 
@@ -2556,6 +2665,7 @@ class ShowManager:
         def capture_and_close():
             """Capture the Qt window and stop the Qt event loop."""
             self._save_offscreen_capture(record_animation)
+            self._detach_cameras()
             self.window.close()
             if self._qt_parent is not None:
                 self._qt_parent.close()
@@ -2634,6 +2744,7 @@ class ShowManager:
                 return
 
             self._save_offscreen_capture(record_animation)
+            self._detach_cameras()
             self.window.close()
             return
 
@@ -2649,10 +2760,16 @@ class ShowManager:
 
     def close(self):
         """
-        Close the rendering window and terminate the application if necessary.
+        Close the rendering window and remove the cameras it added to its scenes.
         """
         self._stop_loader(redraw=False)
+        self._detach_cameras()
         self.window.close()
+
+    def _detach_cameras(self):
+        """Remove the cameras this window added to its scenes."""
+        for screen in self.screens:
+            screen.scene._detach_camera(screen.camera)
 
 
 def snapshot(
@@ -2701,7 +2818,10 @@ def snapshot(
     )
     show_m.render()
     show_m.window.draw()
-    arr = show_m.snapshot(fname=fname)
+    try:
+        arr = show_m.snapshot(fname=fname)
+    finally:
+        show_m.close()
 
     if return_array:
         return arr

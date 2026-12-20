@@ -215,7 +215,7 @@ def create_mesh_material(
     object per center.
     """
     opacity = validate_opacity(opacity)
-    color = validate_color(color, opacity, mode)
+    color = validate_color(color, 1.0, mode)
 
     args = {
         "pick_write": enable_picking,
@@ -335,12 +335,13 @@ def create_line_material(
     """
 
     opacity = validate_opacity(opacity)
-    color = validate_color(color, opacity, mode)
+    color = validate_color(color, 1.0, mode)
 
     args = {
         "pick_write": enable_picking,
         "color_mode": mode,
         "color": color,
+        "opacity": opacity,
         "thickness": thickness,
         "thickness_space": thickness_space,
         "dash_pattern": dash_pattern,

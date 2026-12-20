@@ -23,6 +23,18 @@ from fury.ui.helpers import (
     get_anchor_to_multiplier,
 )
 
+_POINTER_CALLBACKS = tuple(
+    f"on_{button}_mouse_{action}"
+    for button in ("left", "right", "middle")
+    for action in (
+        "button_pressed",
+        "button_released",
+        "button_clicked",
+        "button_dragged",
+        "double_clicked",
+    )
+)
+
 
 class UI(metaclass=abc.ABCMeta):
     """
@@ -99,6 +111,7 @@ class UI(metaclass=abc.ABCMeta):
         """Init scene."""
         self._position = np.array([0, 0])
         self._children = []
+        self._ui_scene = None
         self._anchors = [x_anchor, y_anchor]
         self.z_order = z_order
         self._hover_needs_sync = False
@@ -1331,9 +1344,12 @@ class TextBlock2D(UI):
         self._children.append(self.background)
         self.handle_events(self.actor)
 
-        self.background.on_left_mouse_button_pressed = lambda event: (
-            self.on_left_mouse_button_pressed(event)
-        )
+        for callback_name in _POINTER_CALLBACKS:
+            setattr(
+                self.background,
+                callback_name,
+                lambda event, name=callback_name: getattr(self, name)(event),
+            )
         self.background.on_key_press = lambda event: self.on_key_press(event)
         self.background.on_key_release = lambda event: self.on_key_release(event)
 
@@ -1877,6 +1893,8 @@ class Button2D(UI):
         self.toggled = False
 
         super().__init__(position=position)
+        if isinstance(self.child, UI) and self.child not in self._children:
+            self._children.append(self.child)
 
         self.is_hovered = False
         self.is_pressed = False
@@ -2124,11 +2142,8 @@ class Button2D(UI):
         list
             List containing the child actor(s).
         """
-        if self.child:
-            if not isinstance(self.child, UI):
-                return [self.child]
-            else:
-                self._children.append(self.child)
+        if self.child and not isinstance(self.child, UI):
+            return [self.child]
         return []
 
 

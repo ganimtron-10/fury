@@ -84,7 +84,7 @@ def test_show_manager_record_animation(tmp_path):
 
         assert fname.exists()
         assert fname.stat().st_size > 0
-        assert len(frames) == 2
+        assert len(frames) == 3
         assert frames[0].shape == (64, 64, 4)
         assert not np.array_equal(frames[0], frames[1])
         assert camera_animation.camera is original_camera
@@ -732,17 +732,13 @@ def test_show_manager_calculate_screen_sizes_explicit_bounding_boxes():
     assert screen_bbs == screen_config
 
 
-def test_show_manager_calculate_screen_sizes_invalid_bounding_boxes(caplog):
+def test_show_manager_calculate_screen_sizes_invalid_bounding_boxes():
     """Test calculate_screen_sizes with invalid bounding box format."""
     screen_config = [(0, 0, 400), (400, 0, 400, 400)]
     window_size = (800, 800)
 
-    with caplog.at_level(logging.ERROR):
-        with pytest.raises(SystemExit) as excinfo:
-            calculate_screen_sizes(screen_config, window_size)
-
-    assert excinfo.value.code == 1
-    assert "Invalid screen bounding box format" in caplog.text
+    with pytest.raises(ValueError, match="Invalid screen bounding box format"):
+        calculate_screen_sizes(screen_config, window_size)
 
 
 def test_show_manager_set_enable_events(ui_context):
@@ -2027,6 +2023,125 @@ def test_show_managers_route_keys_to_own_focus(ui_context):
             manager.close()
 
 
+def test_removed_textbox_loses_focus_and_keys(ui_context):
+    """A text box removed from the scene is no longer focused or edited."""
+    scene = Scene()
+    box = TextBox2D(width=20, height=3, text="Value", position=(20, 20))
+    scene.add(box)
+    show_m = ShowManager(
+        scene=scene, size=(400, 300), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        x, y = box.text.get_position()
+        click_at(show_m, x + 5, y + 5)
+        assert UIContext.active_ui is not None
+        assert box._has_focus
+
+        scene.remove(box)
+        key_event(show_m, "key_down", "a")
+        key_event(show_m, "key_up", "a")
+
+        assert UIContext.active_ui is None
+        assert UIContext.hot_ui is None
+        assert not box._has_focus
+        assert box._message == "Value"
+
+        scene.add(box)
+        draw_events(show_m)
+        click_at(show_m, x + 5, y + 5)
+        assert box._has_focus
+    finally:
+        show_m.close()
+
+
+def test_ui_click_keeps_a_controller_the_application_disabled(ui_context):
+    """A click on a UI element does not re-enable a disabled camera controller."""
+    scene = Scene()
+    scene.add(TextButton2D(label="Go", position=(20, 20), size=(100, 40)))
+    show_m = ShowManager(
+        scene=scene, size=(160, 120), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        controller = show_m.screens[0].controller
+        controller.enabled = False
+
+        click_at(show_m, 50, 40)
+
+        assert controller.enabled is False
+    finally:
+        show_m.close()
+
+
+def test_button_callback_can_enable_a_controller_the_application_disabled(
+    ui_context,
+):
+    """A controller a button callback enables stays enabled after the click."""
+    scene = Scene()
+    button = TextButton2D(label="Unlock", position=(20, 20), size=(100, 40))
+    scene.add(button)
+    show_m = ShowManager(
+        scene=scene, size=(160, 120), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        controller = show_m.screens[0].controller
+        controller.enabled = False
+        button.on_clicked = lambda _button: setattr(controller, "enabled", True)
+
+        click_at(show_m, 50, 40)
+
+        assert controller.enabled is True
+    finally:
+        show_m.close()
+
+
+def test_events_toggled_from_a_button_callback_leave_controllers_enabled(
+    ui_context,
+):
+    """Disabling and enabling events inside a click does not freeze the camera."""
+    scene = Scene()
+    button = TextButton2D(label="Pause", position=(20, 20), size=(100, 40))
+    scene.add(button)
+    show_m = ShowManager(
+        scene=scene, size=(160, 120), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        button.on_clicked = lambda _button: (
+            show_m.set_enable_events(False),
+            show_m.set_enable_events(True),
+        )
+
+        click_at(show_m, 50, 40)
+
+        assert show_m.screens[0].controller.enabled is True
+    finally:
+        show_m.close()
+
+
+def test_ui_click_restores_the_controller_state_after_the_press(ui_context):
+    """The controller is off while a UI element is pressed, then back on."""
+    scene = Scene()
+    scene.add(TextButton2D(label="Go", position=(20, 20), size=(100, 40)))
+    show_m = ShowManager(
+        scene=scene, size=(160, 120), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        controller = show_m.screens[0].controller
+
+        pointer_event(show_m, "pointer_move", 50, 40)
+        pointer_event(show_m, "pointer_down", 50, 40, button=1, buttons=(1,))
+        assert controller.enabled is False
+        pointer_event(show_m, "pointer_up", 50, 40, button=1)
+
+        assert controller.enabled is True
+    finally:
+        show_m.close()
+
+
 def test_loader_show_hide_lifecycle(ui_context):
     """Loader callbacks are registered once, replaced on reuse, and cleaned up."""
     show_m = ShowManager(size=(320, 240), pixel_ratio=1, window_type="offscreen")
@@ -2515,6 +2630,34 @@ def test_drawing_pencil_icon_follows_pointer_while_enabled():
     assert (render() == baseline).all()
 
 
+def test_drawing_pencil_icon_is_drawn_in_every_screen_of_a_layout(ui_context):
+    """The pencil follows the pointer in the top and bottom screen alike."""
+    show_m = ShowManager(
+        scene=[Scene(), Scene()],
+        screen_config=[2],
+        size=(200, 200),
+        window_type="offscreen",
+        pixel_ratio=1,
+    )
+
+    def render():
+        show_m.render()
+        show_m.window.draw()
+        return show_m.snapshot(fname=None)[..., :3].astype(int)
+
+    try:
+        baseline = render()
+        show_m.enable_drawing()
+        for pointer_y in (40, 160):
+            _pointer(show_m, "pointer_move", 150, pointer_y, pressed=False)
+            rows, cols = np.nonzero((render() != baseline).any(axis=-1))
+            assert rows.size > 0
+            assert 148 <= cols.min() and cols.max() <= 150 + 30
+            assert pointer_y - 30 <= rows.min() and rows.max() <= pointer_y + 2
+    finally:
+        show_m.close()
+
+
 def test_drawing_stroke_is_visible_over_scene_objects():
     """A stroke through the sphere is drawn over it, not hidden behind it."""
     show_m = _sphere_manager()
@@ -2651,5 +2794,424 @@ def test_drawing_pencil_hides_when_events_are_disabled():
 
         show_m.set_enable_events(False)
         assert (render() == baseline).all()
+    finally:
+        show_m.close()
+
+
+def lit_sphere():
+    return sphere(
+        np.zeros((1, 3)),
+        colors=np.array([[0.5, 0.5, 0.5]]),
+        material="phong",
+        impostor=False,
+    )
+
+
+def test_repeated_snapshots_of_a_scene_are_identical():
+    scene = Scene()
+    scene.add(lit_sphere())
+    children = len(scene.main_scene.children)
+
+    frames = [
+        window.snapshot(scene=scene, fname=None, return_array=True) for _ in range(3)
+    ]
+
+    assert len(scene.main_scene.children) == children
+    np.testing.assert_array_equal(frames[0], frames[1])
+    np.testing.assert_array_equal(frames[0], frames[2])
+
+
+def test_show_manager_close_removes_its_camera_from_the_scene():
+    scene = Scene()
+    scene.add(lit_sphere())
+    children = len(scene.main_scene.children)
+
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(100, 100))
+    camera = show_m.screens[0].camera
+    assert camera in scene.main_scene.children
+    assert len(scene.main_scene.children) == children + 1
+
+    show_m.close()
+    show_m.close()
+    assert camera not in scene.main_scene.children
+    assert len(scene.main_scene.children) == children
+
+
+def test_user_camera_is_not_removed_when_show_manager_closes():
+    scene = Scene()
+    camera = PerspectiveCamera(50)
+    scene.add(camera)
+
+    show_m = ShowManager(
+        scene=scene, camera=camera, window_type="offscreen", size=(100, 100)
+    )
+    show_m.close()
+
+    assert camera in scene.main_scene.children
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_leaves_scene_children_unchanged(tmp_path):
+    scene = Scene()
+    scene.add(lit_sphere())
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+    children = len(scene.main_scene.children)
+    animation = Animation()
+    animation.set_position(0, [0, 0, 0])
+    animation.set_position(1, [1, 0, 0])
+
+    for index in range(2):
+        show_m.record_animation(animation, tmp_path / f"anim{index}.mp4", fps=2)
+
+    assert len(scene.main_scene.children) == children
+    show_m.close()
+
+
+def test_scene_clear_keeps_the_camera_and_its_light():
+    scene = Scene()
+    scene.add(lit_sphere())
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(100, 100))
+    show_m.render()
+    show_m.window.draw()
+    before = show_m.snapshot()[..., :3].mean()
+    camera = show_m.screens[0].camera
+
+    scene.clear()
+    assert camera in scene.main_scene.children
+    assert len(camera.children) == 1
+
+    scene.add(lit_sphere())
+    show_m.render()
+    show_m.window.draw()
+    after = show_m.snapshot()[..., :3].mean()
+
+    assert before > 5
+    np.testing.assert_allclose(after, before, rtol=0.05)
+    show_m.close()
+
+
+def test_resize_keeps_a_view_the_user_set():
+    scene = Scene()
+    scene.add(lit_sphere())
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(200, 200))
+    show_m.render()
+    show_m.window.draw()
+    camera = show_m.screens[0].camera
+    camera.local.position = (50, 0, 0)
+    camera.look_at((0, 0, 0))
+    size_before = (camera.width, camera.height)
+
+    show_m.window.set_logical_size(300, 300)
+    show_m.window.draw()
+
+    np.testing.assert_allclose(camera.world.position, (50, 0, 0), atol=1e-4)
+    assert (camera.width, camera.height) == size_before
+    assert show_m.screens[0].size == (300, 300)
+    show_m.close()
+
+
+def test_resize_still_frames_actors_added_after_the_window():
+    scene = Scene()
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(200, 200))
+    scene.add(lit_sphere())
+    camera = show_m.screens[0].camera
+    initial = np.array(camera.world.position)
+
+    show_m.window.set_logical_size(300, 300)
+    show_m.window.draw()
+
+    assert not np.allclose(camera.world.position, initial)
+    show_m.close()
+
+
+def test_closing_the_canvas_removes_the_show_manager_camera():
+    scene = Scene()
+    scene.add(lit_sphere())
+    children = len(scene.main_scene.children)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(100, 100))
+
+    show_m.window.close()
+
+    assert len(scene.main_scene.children) == children
+
+
+def moving_sphere_animation(scene, *, duration=1.0):
+    obj = lit_sphere()
+    scene.add(obj)
+    animation = Animation(actors=[obj], loop=False)
+    animation.set_position(0, [0, 0, 0])
+    animation.set_position(duration, [2, 0, 0])
+    return animation
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_renders_the_final_timestamp(tmp_path):
+    scene = Scene()
+    animation = moving_sphere_animation(scene)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+
+    frames = show_m.record_animation(
+        animation, tmp_path / "end", fps=10, return_frames=True
+    )
+
+    assert len(frames) == 11
+    assert animation.current_timestamp == pytest.approx(1.0)
+    assert not np.array_equal(frames[-1], frames[-2])
+    show_m.close()
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_uses_the_show_manager_view(tmp_path):
+    scene = Scene()
+    animation = moving_sphere_animation(scene)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+    show_m.render()
+    show_m.window.draw()
+    framed = show_m.snapshot()[..., :3].mean()
+    camera = show_m.screens[0].camera
+    camera.local.position = (60, 0, 0)
+    camera.look_at((0, 0, 0))
+
+    frames = show_m.record_animation(
+        animation, tmp_path / "view", fps=2, return_frames=True
+    )
+
+    assert framed > 5
+    assert frames[0][..., :3].mean() < framed / 2
+    np.testing.assert_allclose(camera.world.position, (60, 0, 0), atol=1e-4)
+    show_m.close()
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_follows_the_resized_window(tmp_path):
+    scene = Scene()
+    animation = moving_sphere_animation(scene)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(200, 200))
+    show_m.window.set_logical_size(320, 240)
+    show_m.window.draw()
+
+    assert show_m.size == (320, 240)
+    frames = show_m.record_animation(
+        animation, tmp_path / "size", fps=2, return_frames=True
+    )
+
+    assert frames[0].shape == (240, 320, 4)
+    show_m.close()
+
+
+@pytest.mark.parametrize("ext", ["jpg", "jpeg", "png", "bmp", "tiff"])
+def test_show_manager_snapshot_saves_every_supported_format(tmp_path, ext):
+    scene = Scene()
+    scene.add(lit_sphere())
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+    show_m.render()
+    show_m.window.draw()
+    fname = tmp_path / f"snapshot.{ext}"
+
+    arr = show_m.snapshot(fname=fname)
+
+    saved = load_image(str(fname))
+    assert saved.shape[:2] == arr.shape[:2]
+    if ext not in ("jpg", "jpeg"):
+        np.testing.assert_array_equal(saved[..., :3], arr[..., :3])
+    show_m.close()
+
+
+def test_invalid_screen_config_raises_value_error():
+    with pytest.raises(ValueError, match="x, y, w, h"):
+        ShowManager(
+            scene=Scene(),
+            screen_config=[(0, 0, 10)],
+            window_type="offscreen",
+            size=(50, 50),
+        )
+
+
+@pytest.mark.skipif(not window.have_cv2, reason="OpenCV is required for mp4 export")
+def test_record_animation_matches_the_live_view_brightness(tmp_path):
+    scene = Scene()
+    animation = moving_sphere_animation(scene)
+    show_m = ShowManager(scene=scene, window_type="offscreen", size=(64, 64))
+    show_m.render()
+    show_m.window.draw()
+    live = show_m.snapshot()[..., :3].mean()
+    camera_lights = [child.visible for child in show_m.screens[0].camera.children]
+    children = len(scene.main_scene.children)
+
+    for index in range(2):
+        frames = show_m.record_animation(
+            animation, tmp_path / f"light{index}", fps=2, return_frames=True
+        )
+        np.testing.assert_allclose(frames[0][..., :3].mean(), live, rtol=0.03)
+
+    assert live > 5
+    assert len(scene.main_scene.children) == children
+    assert [child.visible for child in show_m.screens[0].camera.children] == (
+        camera_lights
+    )
+    show_m.close()
+
+
+def _snapshot_rgb(show_m):
+    """Render the manager and return the offscreen canvas as an RGB array."""
+    show_m.render()
+    show_m.window.draw()
+    return show_m.snapshot(fname=None)[..., :3].astype(int)
+
+
+def _ui_actor_ids(ui_obj):
+    """Return the id of every actor met when walking a UI hierarchy."""
+    ids = [id(a) for a in ui_obj.actors]
+    for child in ui_obj._children:
+        ids.extend(_ui_actor_ids(child))
+    return ids
+
+
+_COMPOSED_WIDGETS = [
+    "line_slider",
+    "range_slider",
+    "bordered_panel",
+    "tab_ui",
+    "text_button",
+    "text_box",
+    "playback_panel",
+    "checkbox",
+    "spin_box",
+]
+
+
+def _make_composed_widget(name):
+    """Build a widget that is composed of several sub-widgets."""
+    from fury import ui
+
+    builders = {
+        "line_slider": lambda: ui.LineSlider2D(),
+        "range_slider": lambda: ui.RangeSlider(),
+        "bordered_panel": lambda: ui.Panel2D(
+            (100, 100), has_border=True, border_width=3
+        ),
+        "tab_ui": lambda: ui.TabUI(size=(200, 200), tab_titles=["a", "b"]),
+        "text_button": lambda: ui.TextButton2D("x"),
+        "text_box": lambda: ui.TextBox2D(10, 1, text="x"),
+        "playback_panel": lambda: ui.PlaybackPanel(width=380),
+        "checkbox": lambda: ui.Checkbox(["a", "b"]),
+        "spin_box": lambda: ui.SpinBox(),
+    }
+    return builders[name]()
+
+
+@pytest.mark.parametrize("name", _COMPOSED_WIDGETS)
+def test_ui_widget_lists_each_actor_once_and_leaves_scene_clean(
+    name, ui_context, caplog
+):
+    """A widget exposes every actor once, so removing it raises no warning."""
+    widget = _make_composed_widget(name)
+    ids = _ui_actor_ids(widget)
+    assert len(ids) == len(set(ids))
+
+    scene = Scene()
+    scene.add(widget)
+    assert len(scene.ui_scene.children) == len(ids) + 1  # the UI camera
+
+    with caplog.at_level(logging.WARNING):
+        scene.remove(widget)
+    assert "not a child" not in caplog.text
+    assert list(scene.ui_scene.children) == [scene.ui_camera]
+
+
+def test_playback_panel_children_do_not_grow_when_moved(ui_context):
+    """Moving a playback panel must not register its sub-widgets again."""
+    from fury import ui
+
+    panel = ui.PlaybackPanel(position=(10, 100), width=380)
+    count = len(panel._children)
+    for step in range(5):
+        panel.set_position((10 + step, 100))
+    assert len(panel._children) == count
+
+
+def test_button_children_do_not_grow_when_actors_are_read(ui_context):
+    """Reading ``actors`` of a button leaves its children untouched."""
+    from fury import ui
+
+    for button in (ui.TextButton2D("x"), ui.Checkbox(["a"]).options["a"][0]):
+        count = len(button._children)
+        for _ in range(5):
+            assert button.actors == []
+        assert len(button._children) == count == 1
+
+
+def test_scene_add_twice_keeps_one_ui_element(ui_context):
+    """Adding the same widget twice leaves a single entry that one remove clears."""
+    rect = Rectangle2D(size=(10, 10))
+    scene = Scene()
+    scene.add(rect)
+    scene.add(rect)
+    assert scene.ui_elements == [rect]
+    scene.remove(rect)
+    assert scene.ui_elements == []
+
+
+def test_panel_add_and_remove_element_after_scene_add_is_rendered(ui_context):
+    """A child added to a panel already in a scene is drawn, and stops when removed."""
+    from fury import ui
+
+    panel = ui.Panel2D((100, 100), position=(50, 50), color=(0.5, 0.5, 0.5))
+    scene = Scene()
+    scene.add(panel)
+    show_m = ShowManager(
+        scene=scene, size=(200, 200), window_type="offscreen", pixel_ratio=1
+    )
+    try:
+        grey = _snapshot_rgb(show_m)[75, 75].tolist()
+
+        green = Rectangle2D(size=(30, 30), color=(0, 1, 0))
+        panel.add_element(green, (10, 10))
+        assert _snapshot_rgb(show_m)[75, 75].tolist() != grey
+        assert _snapshot_rgb(show_m)[75, 75, 1] > 200
+
+        panel.remove_element(green)
+        assert _snapshot_rgb(show_m)[75, 75].tolist() == grey
+        assert green.actor.parent is None
+
+        panel.add_element(green, (10, 10))
+        scene.remove(panel)
+        assert green.actor.parent is None
+        panel.remove_element(green)
+        assert green._ui_scene is None
+    finally:
+        show_m.close()
+
+
+def test_tab_ui_add_element_after_scene_add_is_added_to_the_scene(ui_context):
+    """An element put in a tab of a TabUI already in a scene joins that scene."""
+    from fury import ui
+
+    tabs = ui.TabUI(size=(200, 200), tab_titles=["a", "b"])
+    scene = Scene()
+    scene.add(tabs)
+    rect = Rectangle2D(size=(20, 20))
+    tabs.add_element(0, rect, (10, 10))
+    assert rect.actor.parent is scene.ui_scene
+    tabs.remove_element(0, rect)
+    assert rect.actor.parent is None
+
+
+def test_ui_in_every_screen_of_a_multi_screen_layout_is_visible(ui_context):
+    """UI of a screen not touching the canvas bottom is drawn inside that screen."""
+    top, bottom = Scene(), Scene()
+    top.add(Rectangle2D(size=(50, 50), position=(100, 20), color=(1, 0, 0)))
+    bottom.add(Rectangle2D(size=(50, 50), position=(200, 300), color=(0, 1, 0)))
+    show_m = ShowManager(
+        scene=[top, bottom],
+        screen_config=[2],
+        size=(400, 400),
+        window_type="offscreen",
+        pixel_ratio=1,
+    )
+    try:
+        image = _snapshot_rgb(show_m)
+        assert image[45, 125].tolist() == [255, 0, 0]
+        assert image[325, 225].tolist() == [0, 255, 0]
     finally:
         show_m.close()

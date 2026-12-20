@@ -1,5 +1,7 @@
 """Function for testing colormap module."""
 
+import warnings
+
 import numpy as np
 import numpy.testing as npt
 import pytest
@@ -92,6 +94,69 @@ def test_create_colormap():
     if not have_matplotlib:
         with pytest.warns(UserWarning):
             npt.assert_raises(ValueError, colormap.create_colormap, value)
+
+
+def test_create_colormap_nan_only_blanks_its_own_entry():
+    """A NaN does not change the colours of the finite values."""
+    clean = colormap.create_colormap(np.array([0.0, 0.5, 1.0]), name="bone")
+    with_nan = colormap.create_colormap(np.array([0.0, np.nan, 1.0]), name="bone")
+    npt.assert_allclose(with_nan[[0, 2]], clean[[0, 2]])
+    npt.assert_array_equal(with_nan[1], [0, 0, 0])
+
+
+def test_create_colormap_infinity_clips_and_keeps_finite_range():
+    """Infinite values take the end colours and finite values keep their range."""
+    clean = colormap.create_colormap(np.array([0.0, 1.0]), name="bone")
+    values = np.array([0.0, np.inf, 1.0, -np.inf])
+    colors = colormap.create_colormap(values, name="bone")
+    npt.assert_allclose(colors[0], clean[0])
+    npt.assert_allclose(colors[2], clean[1])
+    npt.assert_allclose(colors[1], clean[1])
+    npt.assert_allclose(colors[3], clean[0])
+
+
+def test_create_colormap_constant_input_maps_to_middle():
+    """Equal values map to the middle of the colormap, not the top."""
+    middle = colormap.create_colormap(np.array([0.5]), name="bone", auto=False)
+    colors = colormap.create_colormap(np.array([3.0, 3.0, 3.0]), name="bone")
+    npt.assert_allclose(colors, np.tile(middle, (3, 1)))
+
+
+def test_create_colormap_nan_and_infinity_without_finite_values():
+    """With no finite values NaN is black and infinity takes the end colours."""
+    clean = colormap.create_colormap(np.array([0.0, 1.0]), name="bone")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        colors = colormap.create_colormap(np.array([np.nan, np.inf]), name="bone")
+    npt.assert_array_equal(colors[0], [0, 0, 0])
+    npt.assert_allclose(colors[1], clean[1])
+
+
+def test_create_colormap_nan_is_black_without_auto():
+    """NaN is black when the values are used as given."""
+    colors = colormap.create_colormap(
+        np.array([0.0, np.nan, 1.0]), name="bone", auto=False
+    )
+    npt.assert_array_equal(colors[1], [0, 0, 0])
+    assert colors[2].min() > 0
+
+
+def test_create_colormap_hsv_range_nan_is_black():
+    """NaN is black for the hue, saturation and value ramps too."""
+    ramp = ((0.0, 0.8), (1.0, 1.0), (1.0, 1.0))
+    colors = colormap.create_colormap(np.array([0.0, np.nan, 1.0]), hsv_range=ramp)
+    npt.assert_array_equal(colors[1], [0, 0, 0])
+    assert colors[[0, 2]].max() > 0.5
+
+
+def test_create_colormap_hsv_range_nan_keeps_nd_shape():
+    """NaN entries of an N-D input are black and the shape is preserved."""
+    ramp = ((0.0, 0.8), (1.0, 1.0), (1.0, 1.0))
+    values = np.array([[0.0, np.nan], [0.5, 1.0]])
+    colors = colormap.create_colormap(values, hsv_range=ramp)
+    assert colors.shape == (2, 2, 3)
+    npt.assert_array_equal(colors[0, 1], [0, 0, 0])
+    assert colors[1, 1].max() > 0.5
 
 
 def test_create_colormap_hsv_range():

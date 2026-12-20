@@ -7,6 +7,7 @@ import numpy as np
 from fury.io import load_image
 from fury.lib import Texture
 from fury.ui.core import UI, Anchor, Rectangle2D, TextBlock2D
+from fury.ui.helpers import add_ui_to_scene, remove_ui_from_scene
 
 
 class Panel2D(UI):
@@ -362,6 +363,42 @@ class Panel2D(UI):
             If coordinates are normalized but outside the [0,1] range, or if
             an unknown anchor is provided.
         """
+        if not _is_internal:
+            element.z_order = self.z_order + 2
+        offset = self._place_element(element, coords, anchor)
+
+        self._elements.append(element)
+        self.element_offsets.append((element, offset))
+        if not _is_internal:
+            self._children.append(element)
+            if self._ui_scene is not None:
+                add_ui_to_scene(self._ui_scene, element)
+
+    def _place_element(self, element, coords, anchor):
+        """
+        Position an element relative to the panel.
+
+        Parameters
+        ----------
+        element : UI
+            The UI item to be positioned.
+        coords : (float, float) or (int, int)
+            Float coordinates are normalized to the panel size, int
+            coordinates are in pixels.
+        anchor : str
+            Supported anchors are 'position' (top-left) and 'center'.
+
+        Returns
+        -------
+        ndarray
+            Offset of the element from the panel position.
+
+        Raises
+        ------
+        ValueError
+            If coordinates are normalized but outside the [0,1] range, or if
+            an unknown anchor is provided.
+        """
         coords = np.array(coords)
 
         if np.issubdtype(coords.dtype, np.floating):
@@ -385,11 +422,7 @@ class Panel2D(UI):
                 'center'."
             raise ValueError(msg)
 
-        self._elements.append(element)
-        if not _is_internal:
-            self._children.append(element)
-        offset = element.get_position() - self.get_position()
-        self.element_offsets.append((element, offset))
+        return element.get_position() - self.get_position()
 
     def remove_element(self, element):
         """
@@ -410,6 +443,8 @@ class Panel2D(UI):
         del self.element_offsets[idx]
         if element in self._children:
             self._children.remove(element)
+            if self._ui_scene is not None:
+                remove_ui_from_scene(self._ui_scene, element)
 
     def update_element(self, element, coords, *, anchor="position"):
         """
@@ -434,8 +469,9 @@ class Panel2D(UI):
             If coordinates are normalized but outside the [0,1] range, or if
             an unknown anchor is provided.
         """
-        self.remove_element(element)
-        self.add_element(element, coords, anchor=anchor)
+        idx = self._elements.index(element)
+        offset = self._place_element(element, coords, anchor)
+        self.element_offsets[idx] = (element, offset)
 
     def left_button_pressed(self, event):
         """
@@ -1096,6 +1132,8 @@ class TabUI(UI):
     def _setup(self):
         """Set up the parent panel and tab panels."""
         self.parent_panel = Panel2D(size=self.parent_size, opacity=0.0)
+        self.parent_panel.background.actor.material.pick_write = False
+        self.parent_panel.background.actor.material.depth_write = False
         self._children.append(self.parent_panel)
         self.on_change = lambda ui: None
         self.on_collapse = lambda ui: None
@@ -1111,7 +1149,6 @@ class TabUI(UI):
             )
             tab_panel.title_font_size = self.font_size
             self.tabs.append(tab_panel)
-            self._children.append(tab_panel)
 
         self.update_tabs()
         if self.active_tab_idx is not None:
@@ -1236,7 +1273,10 @@ class TabUI(UI):
                 self.parent_panel.update_element(tab_panel, tab_pos)
 
             if tab_panel.content_panel not in self.parent_panel._elements:
-                self.parent_panel.add_element(tab_panel.content_panel, content_pos)
+                # TabPanel2D already owns its content panel as a child.
+                self.parent_panel.add_element(
+                    tab_panel.content_panel, content_pos, _is_internal=True
+                )
             else:
                 self.parent_panel.update_element(tab_panel.content_panel, content_pos)
 
@@ -1263,16 +1303,16 @@ class TabUI(UI):
 
         if self.draggable:
             for element in [tab_panel.panel.background, tab_panel.text_block]:
-                element.on_left_mouse_button_pressed = lambda event, tab_idx=idx: (
-                    self.left_button_pressed(event, tab_idx=tab_idx)
-                )
+                element.on_left_mouse_button_pressed = self.left_button_pressed
                 element.on_left_mouse_button_dragged = self.left_button_dragged
-                element.on_left_mouse_button_released = lambda event: None
+                element.on_left_mouse_button_released = lambda event, tab_idx=idx: (
+                    self._select_tab_unless_dragged(tab_idx)
+                )
 
             for element in [tab_panel.content_panel.background]:
                 element.on_left_mouse_button_pressed = self.left_button_pressed
                 element.on_left_mouse_button_dragged = self.left_button_dragged
-                element.on_left_mouse_button_released = lambda event: None
+                element.on_left_mouse_button_released = self._release_press
         else:
             tab_panel.text_block.on_left_mouse_button_clicked = (
                 lambda event, tab_idx=idx: self.select_tab(tab_idx)
@@ -1454,6 +1494,32 @@ class TabUI(UI):
         self._validate_tab_idx(tab_idx)
         self.tabs[tab_idx].update_element(element, coords, anchor=anchor)
 
+    def _release_press(self, event):
+        """
+        Forget the press that started a drag.
+
+        Parameters
+        ----------
+        event : PointerEvent
+            The PyGfx pointer event object.
+        """
+        self._drag_start_position = None
+
+    def _select_tab_unless_dragged(self, tab_idx):
+        """
+        Select a tab when its header is released without having been dragged.
+
+        Parameters
+        ----------
+        tab_idx : int
+            Index of the tab whose header was released.
+        """
+        pressed = self._drag_start_position is not None
+        moved = self._drag_moved
+        self._drag_start_position = None
+        if pressed and not moved:
+            self.select_tab(tab_idx)
+
     def left_button_pressed(self, event, *, tab_idx=None):
         """
         Start dragging the tab UI.
@@ -1488,7 +1554,8 @@ class TabUI(UI):
         click_pos = np.array([event.x, event.y])
         if self._drag_start_position is not None:
             self._drag_moved = (
-                np.linalg.norm(click_pos - self._drag_start_position)
+                self._drag_moved
+                or np.linalg.norm(click_pos - self._drag_start_position)
                 > self._drag_threshold
             )
         self.set_position(click_pos - self._drag_offset)

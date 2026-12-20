@@ -1104,15 +1104,139 @@ def test_line_double_slider_2d_ratio_sync():
 
 
 def test_line_double_slider_2d_initial_order_swap():
-    """Test that initial_values with left > right respects the constraint."""
+    """Test that initial_values with left > right are put in order."""
     slider = ui.LineDoubleSlider2D(
         min_value=0,
         max_value=100,
         initial_values=(70, 30),
     )
 
-    npt.assert_equal(slider._values[0], 70)
-    npt.assert_equal(slider._values[1], 30)
+    npt.assert_equal(slider.left_disk_value, 30)
+    npt.assert_equal(slider.right_disk_value, 70)
+    npt.assert_allclose(slider._ratios, [0.3, 0.7])
+
+
+def test_line_double_slider_2d_setters_keep_handles_ordered():
+    """A handle set past the other one stops at it, as dragging does."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+
+    slider.left_disk_value = 90
+    npt.assert_equal(slider.left_disk_value, 80)
+    npt.assert_allclose(slider._ratios, [0.8, 0.8])
+
+    slider.right_disk_value = 10
+    npt.assert_equal(slider.right_disk_value, 80)
+
+    slider.left_disk_value = -5
+    npt.assert_equal(slider.left_disk_value, 0)
+
+
+def test_line_double_slider_2d_setters_reject_non_finite_values():
+    """A handle value that is not a number is refused and nothing changes."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+
+    with pytest.raises(ValueError, match="finite"):
+        slider.right_disk_value = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        slider.left_disk_value = float("inf")
+
+    npt.assert_equal([slider.left_disk_value, slider.right_disk_value], [20, 80])
+
+
+def test_line_double_slider_2d_new_range_clamps_values_and_ratios():
+    """Changing the range keeps the values inside it and the ratios in step."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+
+    slider.min_value = 50
+    npt.assert_equal([slider.left_disk_value, slider.right_disk_value], [50, 80])
+    npt.assert_allclose(slider._ratios, [0, 0.6])
+
+    slider.max_value = 60
+    npt.assert_equal([slider.left_disk_value, slider.right_disk_value], [50, 60])
+    npt.assert_allclose(slider._ratios, [0, 1])
+
+
+def test_line_double_slider_2d_setters_call_change_hooks():
+    """Setting a handle value calls every change hook in order."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+    calls = []
+    slider.on_value_changed = lambda ui_element: calls.append("value")
+    slider.on_change = lambda ui_element: calls.append("change")
+    slider.on_moving_slider = lambda ui_element: calls.append("moving")
+
+    slider.left_disk_value = 30
+
+    npt.assert_equal(calls, ["value", "change", "moving"])
+
+
+def test_line_double_slider_2d_range_setters_call_hooks_when_values_move():
+    """A range change that moves a handle reports it; one that does not is silent."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+    calls = []
+    slider.on_moving_slider = lambda ui_element: calls.append("moving")
+
+    slider.min_value = 10
+    npt.assert_equal(calls, [])
+
+    slider.min_value = 50
+    npt.assert_equal(calls, ["moving"])
+
+    slider.max_value = 60
+    npt.assert_equal(calls, ["moving", "moving"])
+
+
+def test_line_double_slider_2d_range_setters_reject_non_finite_values():
+    """A range limit that is not a number is refused and nothing changes."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+
+    with pytest.raises(ValueError, match="finite"):
+        slider.min_value = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        slider.max_value = float("inf")
+
+    npt.assert_equal([slider.min_value, slider.max_value], [0, 100])
+    npt.assert_allclose(slider._ratios, [0.2, 0.8])
+
+
+def _press_drag_release(element, start, end):
+    """Press at start, drag to end, and release over a UI element."""
+    scene = window.Scene(background=(0, 0, 0))
+    show_manager = window.ShowManager(
+        scene=scene, size=(400, 600), window_type="offscreen", pixel_ratio=1
+    )
+    scene.add(element)
+    show_manager.render()
+    show_manager.window.draw()
+    target = show_manager.renderer.get_pick_info(start)["world_object"]
+    for kind, point in (
+        (window.EventType.POINTER_ENTER, start),
+        (window.EventType.POINTER_DOWN, start),
+        (window.EventType.POINTER_DRAG, end),
+        (window.EventType.POINTER_UP, end),
+    ):
+        show_manager.renderer.dispatch_event(
+            window.PointerEvent(
+                type=kind, x=point[0], y=point[1], target=target, button=1
+            )
+        )
+    show_manager.close()
+
+
+def test_line_double_slider_2d_dragging_the_track_moves_the_nearest_handle(
+    ui_context,
+):
+    """Pressing the track moves the nearest handle, and dragging keeps moving it."""
+    slider = ui.LineDoubleSlider2D(
+        position=(50, 200), length=200, initial_values=(20, 80)
+    )
+    changes = []
+    slider.on_change = lambda ui_element: changes.append(ui_element.left_disk_value)
+
+    _press_drag_release(slider, (130, 210), (160, 210))
+
+    npt.assert_allclose(slider.left_disk_value, 55)
+    npt.assert_equal(slider.right_disk_value, 80)
+    npt.assert_allclose(changes, [40, 55])
 
 
 def test_line_double_slider_2d_layout_horizontal():
@@ -1363,6 +1487,8 @@ def test_line_double_slider_2d_value_clamping():
 
     slider.left_disk_value = 200
     npt.assert_equal(slider.left_disk_value, 100)
+
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(0, 100))
 
     slider.right_disk_value = -50
     npt.assert_equal(slider.right_disk_value, 0)
@@ -2752,8 +2878,48 @@ def test_ui_line_double_slider_2d_visual(recording=False):
     )
 
 
+def _rendered_bounds(element):
+    """Render a UI element alone and return the bounds of what is drawn."""
+    scene = window.Scene(background=(0, 0, 0))
+    show_manager = window.ShowManager(
+        scene=scene, size=(400, 600), window_type="offscreen", pixel_ratio=1
+    )
+    scene.add(element)
+    show_manager.render()
+    show_manager.window.draw()
+    image = show_manager.snapshot()
+    show_manager.close()
+    ys, xs = np.nonzero(image[..., :3].sum(axis=-1))
+    return xs.min(), ys.min(), xs.max(), ys.max()
+
+
+def test_ui_listbox_2d_position_argument_places_the_widget(ui_context):
+    """ListBox2D is drawn from the position it is given."""
+    listbox = ui.ListBox2D(values=list("abcdefgh"), position=(120, 80), size=(100, 200))
+
+    npt.assert_array_equal(listbox.get_position(), (120, 80))
+    left, top, right, bottom = _rendered_bounds(listbox)
+    npt.assert_allclose((left, top), (120, 80), atol=2)
+    npt.assert_allclose((right, bottom), (220, 280), atol=2)
+
+
+def test_ring_slider_2d_center_argument_is_the_ring_center():
+    """RingSlider2D is centered on the center it is given."""
+    slider = ui.RingSlider2D(center=(200, 200))
+
+    npt.assert_allclose(
+        slider.get_position(x_anchor=Anchor.CENTER, y_anchor=Anchor.CENTER),
+        (200, 200),
+    )
+    npt.assert_allclose(
+        slider.track.get_position(x_anchor=Anchor.CENTER, y_anchor=Anchor.CENTER),
+        (200, 200),
+    )
+
+
 def test_ui_ring_slider_2d_visual(recording=False):
     slider = ui.RingSlider2D(
+        center=(54, 54),
         initial_value=45,
         min_value=0,
         max_value=360,
@@ -2814,6 +2980,19 @@ def test_ui_combobox2d_visual(recording=False):
     )
 
 
+def test_ui_listbox2d_hide_then_show_keeps_unused_slots_hidden(ui_context):
+    """Showing a list box again leaves empty slots and the scroll bar hidden."""
+    listbox = ui.ListBox2D(values=["a", "b"], size=(100, 300), position=(50, 50))
+
+    listbox.set_visibility(False)
+    listbox.set_visibility(True)
+
+    assert all(slot.background.actor.visible for slot in listbox.slots[:2])
+    assert not any(slot.background.actor.visible for slot in listbox.slots[2:])
+    assert not any(slot.textblock.actor.visible for slot in listbox.slots[2:])
+    assert not listbox.scroll_bar.actor.visible
+
+
 def test_ui_listbox2d_visual(recording=False):
     listbox = ui.ListBox2D(
         values=[
@@ -2826,7 +3005,7 @@ def test_ui_listbox2d_visual(recording=False):
             "Sixth",
         ],
         size=(150, 150),
-        position=(300, 300),
+        position=(0, 0),
     )
 
     event_counter = VisualTest()
@@ -2930,6 +3109,34 @@ def test_checkbox_toggle_swaps_displayed_texture():
     assert button.child.actor.material.map.texture is selected_tex
 
 
+def test_checkbox_and_radio_options_share_their_icon_textures():
+    """Every option of a group shows the same texture objects, loaded once."""
+    for group in (
+        ui.Checkbox(labels=["a", "b", "c"]),
+        ui.RadioButton(labels=["a", "b", "c"]),
+    ):
+        first = group.options["a"][0].texture_map
+        assert sorted(first) == ["default", "pressed", "pressed-selected", "selected"]
+        for label in ("b", "c"):
+            other = group.options[label][0].texture_map
+            for state in first:
+                assert other[state] is first[state]
+
+
+def test_textured_button_2d_keeps_a_loaded_texture_and_toggles_alone():
+    """A texture passed as a state is used as it is, and buttons toggle alone."""
+    group = ui.Checkbox(labels=["a", "b"])
+    texture_map = group.options["a"][0].texture_map
+    button = ui.TexturedButton2D(texture_map, is_toggle=True)
+    other = ui.TexturedButton2D(texture_map, is_toggle=True)
+
+    button.toggled = True
+
+    assert button.texture_map["default"] is texture_map["default"]
+    assert button.child.actor.material.map.texture is texture_map["selected"]
+    assert other.child.actor.material.map.texture is texture_map["default"]
+
+
 def test_checkbox_initialization():
     """Checkbox builds an option per label with the right initial state."""
     checkbox = ui.Checkbox(
@@ -2978,6 +3185,89 @@ def test_checkbox_click_on_label_toggles_option():
 
     text.on_left_mouse_button_clicked(_click_event())
     npt.assert_equal(checkbox.checked_labels, [])
+
+
+def _pointer_sequence(scene_ui, point, *, button=1, end=None, expect=None):
+    """Hover, press, optionally drag, and release at a point over a UI element."""
+    scene = window.Scene(background=(0, 0, 0))
+    show_manager = window.ShowManager(
+        scene=scene, size=(400, 600), window_type="offscreen", pixel_ratio=1
+    )
+    scene.add(scene_ui)
+    show_manager.render()
+    show_manager.window.draw()
+    target = show_manager.renderer.get_pick_info(point)["world_object"]
+    if expect is not None:
+        assert target is expect
+    kinds = [window.EventType.POINTER_ENTER, window.EventType.POINTER_DOWN]
+    if end is not None:
+        kinds.append(window.EventType.POINTER_DRAG)
+    kinds.append(window.EventType.POINTER_UP)
+    for kind in kinds:
+        x, y = end if kind == window.EventType.POINTER_DRAG else point
+        show_manager.renderer.dispatch_event(
+            window.PointerEvent(type=kind, x=x, y=y, target=target, button=button)
+        )
+    show_manager.close()
+
+
+def _label_point(checkbox, label):
+    """Return a point on the label background, clear of the glyphs."""
+    _, text = checkbox.options[label]
+    return tuple(text.get_position() + (2, 2))
+
+
+def test_checkbox_real_click_on_label_toggles_option(ui_context):
+    """A real click on the text of an option toggles it."""
+    checkbox = ui.Checkbox(labels=["AAAA", "BBBB"], position=(50, 50), font_size=30)
+
+    _pointer_sequence(
+        checkbox,
+        _label_point(checkbox, "BBBB"),
+        expect=checkbox.options["BBBB"][1].background.actor,
+    )
+
+    npt.assert_equal(checkbox.checked_labels, ["BBBB"])
+
+
+def test_radio_button_real_click_on_label_selects_option(ui_context):
+    """A real click on the text of a radio option selects it."""
+    radio = ui.RadioButton(labels=["AAAA", "BBBB"], position=(50, 50), font_size=30)
+
+    _pointer_sequence(
+        radio,
+        _label_point(radio, "BBBB"),
+        expect=radio.options["BBBB"][1].background.actor,
+    )
+
+    npt.assert_equal(radio.checked_labels, ["BBBB"])
+
+
+def test_textblock_background_forwards_every_pointer_callback(ui_context):
+    """Pointer callbacks of a TextBlock2D fire for events on its background."""
+    text = ui.TextBlock2D(
+        text="Hi", size=(200, 60), position=(50, 100), bg_color=(0.3, 0, 0)
+    )
+    calls = []
+    for name in ("pressed", "released", "clicked", "dragged"):
+        setattr(
+            text,
+            f"on_left_mouse_button_{name}",
+            lambda event, name=name: calls.append(name),
+        )
+    text.on_right_mouse_button_clicked = lambda event: calls.append("right clicked")
+    text.on_right_mouse_button_released = lambda event: calls.append("right released")
+
+    _pointer_sequence(text, (200, 140), expect=text.background.actor)
+    npt.assert_equal(calls, ["pressed", "clicked", "released"])
+
+    calls.clear()
+    _pointer_sequence(text, (200, 140), end=(210, 145))
+    npt.assert_equal(calls, ["pressed", "dragged", "released"])
+
+    calls.clear()
+    _pointer_sequence(text, (200, 140), button=2)
+    npt.assert_equal(calls, ["right clicked", "right released"])
 
 
 def test_checkbox_select_and_deselect_helpers():
@@ -3090,6 +3380,26 @@ def test_radio_button_enforces_single_selection():
     )
 
     npt.assert_equal(changed, [["Y"], ["Z"]])
+
+
+def test_radio_button_select_clears_the_other_options():
+    """Selecting an option in code leaves only that option checked."""
+    radio = ui.RadioButton(labels=["a", "b", "c"], checked_labels=["a"])
+
+    radio.select("b")
+
+    npt.assert_equal(radio.checked_labels, ["b"])
+    npt.assert_equal(
+        [radio.options[label][0].toggled for label in radio.labels],
+        [False, True, False],
+    )
+    with pytest.raises(KeyError):
+        radio.select("missing")
+    npt.assert_equal(radio.checked_labels, ["b"])
+    npt.assert_equal(
+        [radio.options[label][0].toggled for label in radio.labels],
+        [False, True, False],
+    )
 
 
 def test_radio_button_reclicking_selected_keeps_it_selected():
