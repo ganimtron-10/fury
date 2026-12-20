@@ -2022,6 +2022,125 @@ def test_show_managers_route_keys_to_own_focus(ui_context):
             manager.close()
 
 
+def test_removed_textbox_loses_focus_and_keys(ui_context):
+    """A text box removed from the scene is no longer focused or edited."""
+    scene = Scene()
+    box = TextBox2D(width=20, height=3, text="Value", position=(20, 20))
+    scene.add(box)
+    show_m = ShowManager(
+        scene=scene, size=(400, 300), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        x, y = box.text.get_position()
+        click_at(show_m, x + 5, y + 5)
+        assert UIContext.active_ui is not None
+        assert box._has_focus
+
+        scene.remove(box)
+        key_event(show_m, "key_down", "a")
+        key_event(show_m, "key_up", "a")
+
+        assert UIContext.active_ui is None
+        assert UIContext.hot_ui is None
+        assert not box._has_focus
+        assert box._message == "Value"
+
+        scene.add(box)
+        draw_events(show_m)
+        click_at(show_m, x + 5, y + 5)
+        assert box._has_focus
+    finally:
+        show_m.close()
+
+
+def test_ui_click_keeps_a_controller_the_application_disabled(ui_context):
+    """A click on a UI element does not re-enable a disabled camera controller."""
+    scene = Scene()
+    scene.add(TextButton2D(label="Go", position=(20, 20), size=(100, 40)))
+    show_m = ShowManager(
+        scene=scene, size=(160, 120), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        controller = show_m.screens[0].controller
+        controller.enabled = False
+
+        click_at(show_m, 50, 40)
+
+        assert controller.enabled is False
+    finally:
+        show_m.close()
+
+
+def test_button_callback_can_enable_a_controller_the_application_disabled(
+    ui_context,
+):
+    """A controller a button callback enables stays enabled after the click."""
+    scene = Scene()
+    button = TextButton2D(label="Unlock", position=(20, 20), size=(100, 40))
+    scene.add(button)
+    show_m = ShowManager(
+        scene=scene, size=(160, 120), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        controller = show_m.screens[0].controller
+        controller.enabled = False
+        button.on_clicked = lambda _button: setattr(controller, "enabled", True)
+
+        click_at(show_m, 50, 40)
+
+        assert controller.enabled is True
+    finally:
+        show_m.close()
+
+
+def test_events_toggled_from_a_button_callback_leave_controllers_enabled(
+    ui_context,
+):
+    """Disabling and enabling events inside a click does not freeze the camera."""
+    scene = Scene()
+    button = TextButton2D(label="Pause", position=(20, 20), size=(100, 40))
+    scene.add(button)
+    show_m = ShowManager(
+        scene=scene, size=(160, 120), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        button.on_clicked = lambda _button: (
+            show_m.set_enable_events(False),
+            show_m.set_enable_events(True),
+        )
+
+        click_at(show_m, 50, 40)
+
+        assert show_m.screens[0].controller.enabled is True
+    finally:
+        show_m.close()
+
+
+def test_ui_click_restores_the_controller_state_after_the_press(ui_context):
+    """The controller is off while a UI element is pressed, then back on."""
+    scene = Scene()
+    scene.add(TextButton2D(label="Go", position=(20, 20), size=(100, 40)))
+    show_m = ShowManager(
+        scene=scene, size=(160, 120), pixel_ratio=1, window_type="offscreen"
+    )
+    try:
+        draw_events(show_m)
+        controller = show_m.screens[0].controller
+
+        pointer_event(show_m, "pointer_move", 50, 40)
+        pointer_event(show_m, "pointer_down", 50, 40, button=1, buttons=(1,))
+        assert controller.enabled is False
+        pointer_event(show_m, "pointer_up", 50, 40, button=1)
+
+        assert controller.enabled is True
+    finally:
+        show_m.close()
+
+
 def test_loader_show_hide_lifecycle(ui_context):
     """Loader callbacks are registered once, replaced on reuse, and cleaned up."""
     show_m = ShowManager(size=(320, 240), pixel_ratio=1, window_type="offscreen")
