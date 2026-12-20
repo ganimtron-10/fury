@@ -46,7 +46,7 @@ def test_create_mesh_material():
         material="phong", color=color, opacity=0.5, mode="auto"
     )
     assert isinstance(mat, material.MeshPhongMaterial)
-    assert mat.color == color + (0.5,)
+    assert mat.color == color + (1.0,)
     assert mat.color_mode == "auto"
     assert mat.alpha_mode == "blend"
     assert mat.depth_write is True
@@ -56,7 +56,7 @@ def test_create_mesh_material():
         material="phong", color=color, opacity=0.5, mode="auto", flat_shading=False
     )
     assert isinstance(mat, material.MeshPhongMaterial)
-    assert mat.color == (1, 0, 0, 0.25)
+    assert mat.color == (1, 0, 0, 0.5)
     assert mat.color_mode == "auto"
     assert mat.flat_shading is False
 
@@ -196,7 +196,7 @@ def test_create_line_material():
         material="basic", color=color, opacity=0.5, mode="auto"
     )
     assert isinstance(mat, LineMaterial)
-    assert mat.color == color + (0.5,)
+    assert mat.color == color + (1.0,)
     assert mat.color_mode == "auto"
     assert mat.alpha_mode == "blend"
     assert mat.depth_write is True
@@ -206,7 +206,7 @@ def test_create_line_material():
         material="arrow", color=color, opacity=0.5, mode="auto"
     )
     assert isinstance(mat, LineArrowMaterial)
-    assert mat.color == color + (0.5,)
+    assert mat.color == color + (1.0,)
     assert mat.color_mode == "auto"
 
     color = (1, 0, 0)
@@ -214,7 +214,7 @@ def test_create_line_material():
         material="thin", color=color, opacity=0.5, mode="auto"
     )
     assert isinstance(mat, LineThinMaterial)
-    assert mat.color == color + (0.5,)
+    assert mat.color == color + (1.0,)
     assert mat.color_mode == "auto"
 
     color = (1, 0, 0)
@@ -222,7 +222,7 @@ def test_create_line_material():
         material="thin_segment", color=color, opacity=0.5, mode="auto"
     )
     assert isinstance(mat, LineThinSegmentMaterial)
-    assert mat.color == color + (0.5,)
+    assert mat.color == color + (1.0,)
     assert mat.color_mode == "auto"
 
     color = (1, 0, 0)
@@ -230,7 +230,7 @@ def test_create_line_material():
         material="segment", color=color, opacity=0.5, mode="auto"
     )
     assert isinstance(mat, LineSegmentMaterial)
-    assert mat.color == color + (0.5,)
+    assert mat.color == color + (1.0,)
     assert mat.color_mode == "auto"
 
 
@@ -876,7 +876,7 @@ def test_create_mesh_material_standard():
         emissive_intensity=2.0,
     )
     assert isinstance(mat, MeshStandardMaterial)
-    assert mat.color == (1, 0, 0, 0.5)
+    assert mat.color == (1, 0, 0, 1.0)
     assert mat.metalness == pytest.approx(1.0)
     assert mat.roughness == pytest.approx(0.25)
     assert mat.emissive_intensity == pytest.approx(2.0)
@@ -1162,3 +1162,61 @@ def test_pbr_material_gated_feature_toggle_rerenders(name, setup, enable):
     obj.material.color = (0.8, 0.1, 0.1)
 
     assert _snapshot_mean_rgb_diff(obj, name, float(enable)) > 0.5
+
+
+def _center_pixel_of(world_object):
+    """
+    Render one object offscreen and return its centre pixel.
+
+    Parameters
+    ----------
+    world_object : WorldObject
+        Object added to a fresh scene.
+
+    Returns
+    -------
+    ndarray, shape (3,)
+        RGB value of the centre pixel.
+    """
+
+    scene = window.Scene()
+    scene.add(world_object)
+    show_m = window.ShowManager(
+        scene=scene, size=(100, 100), window_type="offscreen", pixel_ratio=1
+    )
+    try:
+        for _ in range(3):
+            show_m.render()
+            show_m.window.draw()
+        image = np.asarray(show_m.snapshot())
+    finally:
+        show_m.close()
+    return image[50, 50, :3].astype(int)
+
+
+def test_line_opacity_dims_the_rendered_line():
+    """A line with opacity 0.5 renders at about half intensity."""
+    segment = [np.array([[-2, 0, 0], [2, 0, 0.0]])]
+    opaque = _center_pixel_of(actor.line(segment, colors=(1, 1, 1)))
+    half = _center_pixel_of(actor.line(segment, colors=(1, 1, 1), opacity=0.5))
+    assert opaque[0] == 255
+    assert 170 < half[0] < 200
+
+
+def test_mesh_material_applies_opacity_once():
+    """Opacity lives on the material only, not also in the colour alpha."""
+    mat = material.create_mesh_material(
+        material="basic", color=(1, 1, 1), opacity=0.5, mode="auto"
+    )
+    assert mat.opacity == 0.5
+    assert mat.color[3] == 1.0
+
+
+def test_surface_uniform_color_opacity_renders_once():
+    """A translucent uniform-colour surface is not dimmed twice."""
+    vertices = np.array([[-3, -3, 0], [3, -3, 0], [3, 3, 0], [-3, 3, 0.0]])
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    pixel = _center_pixel_of(
+        actor.surface(vertices, faces, colors=(1, 1, 1), opacity=0.5, material="basic")
+    )
+    assert 170 < pixel[0] < 200

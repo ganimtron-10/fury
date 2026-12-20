@@ -469,3 +469,74 @@ def test_billboard_ellipsoid_invalid_color_axis_indices(indices):
     """
     with pytest.raises(ValueError, match="color_axis_indices"):
         _BillboardEllipsoid([[0, 0, 0], [1, 0, 0]], color_axis_indices=indices)
+
+
+def _center_pixel(scene_actors):
+    """
+    Render actors offscreen and return the centre pixel.
+
+    Parameters
+    ----------
+    scene_actors : list
+        Actors added to a fresh scene in the given order.
+
+    Returns
+    -------
+    ndarray, shape (3,)
+        RGB value of the centre pixel.
+    """
+    scene = window.Scene()
+    for item in scene_actors:
+        scene.add(item)
+    show_m = window.ShowManager(
+        scene=scene, size=(100, 100), window_type="offscreen", pixel_ratio=1
+    )
+    try:
+        for _ in range(3):
+            show_m.render()
+            show_m.window.draw()
+        image = np.asarray(show_m.snapshot())
+    finally:
+        show_m.close()
+    return image[50, 50, :3].astype(int)
+
+
+@pytest.mark.parametrize("factory", [actor.billboard, actor.sphere])
+def test_transparent_glyphs_do_not_depend_on_draw_order(factory):
+    """Overlapping translucent glyphs blend the same in any submission order."""
+    sizes = {"billboard": {"sizes": 1.4}, "sphere": {"radii": 0.7}}
+    extra = sizes[factory.__name__]
+    centers = np.array([[0, 0, 1.0], [0, 0, -1.0]])
+    colors = np.array([[0, 1, 0, 0.5], [1, 0, 0, 0.5]])
+
+    pixels = []
+    for order in ([0, 1], [1, 0]):
+        pixels.append(
+            _center_pixel([factory(centers[order], colors=colors[order], **extra)])
+        )
+        pixels.append(
+            _center_pixel(
+                [factory(centers[[i]], colors=colors[[i]], **extra) for i in order]
+            )
+        )
+
+    assert pixels[0][0] > 20
+    for pixel in pixels[1:]:
+        npt.assert_allclose(pixel, pixels[0], atol=4)
+
+
+@pytest.mark.parametrize("factory", [actor.billboard, actor.sphere])
+def test_opaque_glyphs_keep_depth_write(factory):
+    """Opaque glyphs keep the default blending and depth writes."""
+    glyph = factory(np.zeros((1, 3)), colors=(1, 0, 0))
+    assert glyph.material.alpha_mode == "auto"
+    assert glyph.material.depth_write is True
+
+
+@pytest.mark.parametrize("factory", [actor.billboard, actor.sphere])
+@pytest.mark.parametrize("kwargs", [{"opacity": 0.5}, {"colors": (1, 0, 0, 0.5)}])
+def test_translucent_glyphs_use_order_independent_blending(factory, kwargs):
+    """Opacity below one or colour alpha below one disables depth writes."""
+    glyph = factory(np.zeros((1, 3)), **kwargs)
+    assert glyph.material.alpha_mode == "weighted_blend"
+    assert glyph.material.depth_write is False
