@@ -975,7 +975,7 @@ def test_text_survives_half_pixel_centering():
 def test_text_fits_one_pixel_below_its_natural_width_and_wraps_below_that(
     text, font_size
 ):
-    """The pixel of slack for rounding stops at one pixel."""
+    """Text fits one pixel under its width and wraps when clearly narrower."""
     block = ui.TextBlock2D(text=text, font_size=font_size, dynamic_bbox=True)
     one_line = block.get_text_actor_size()[1]
     natural = int(np.ceil(block.get_text_actor_size()[0]))

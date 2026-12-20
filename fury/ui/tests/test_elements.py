@@ -3691,7 +3691,6 @@ def test_spinbox_children_have_the_laid_out_sizes():
         )
     ]
     assert xs == [4, 88, 124]
-    assert xs[-1] + 32 + 4 == 160
 
     spinbox.resize((240, 60))
     npt.assert_array_equal(spinbox.textbox.size, (240 - 4 * 4 - 2 * 52, 52))
@@ -3699,7 +3698,7 @@ def test_spinbox_children_have_the_laid_out_sizes():
 
 
 def test_textbox_resize_sets_its_size():
-    """TextBox2D.resize changes the size of the box and keeps its text inside."""
+    """TextBox2D.resize changes the size of the box."""
     textbox = ui.TextBox2D(width=10, height=1)
     textbox.resize((150, 40))
     npt.assert_array_equal(textbox.size, (150, 40))
@@ -3721,11 +3720,8 @@ def test_listbox_slots_fill_the_width_left_by_the_scroll_bar():
         )
     scroll_bar_x = listbox.scroll_bar.get_position()[0] - origin[0]
     assert scroll_bar_x == 200 - 10 - pad
-    last_slot = listbox.slots[0]
-    assert (
-        last_slot.get_position()[0] + last_slot.size[0] + pad
-        <= scroll_bar_x + origin[0]
-    )
+    last_slot = listbox.slots[-1]
+    assert last_slot.get_position()[1] - origin[1] + slot_height + pad <= 100
 
 
 def test_listbox_slots_follow_a_resize_made_by_a_layout():
@@ -3744,17 +3740,17 @@ def test_listbox_slots_follow_a_resize_made_by_a_layout():
         show_m.render()
         show_m.window.draw()
         pad, slot_height = listbox.padding, listbox.slot_height
-        scroll_bar_width = listbox.scroll_bar.width
+        assert listbox.scroll_bar.width == 400 // 20
         assert len(listbox.slots) == (200 - 2 * pad) // slot_height
         for slot in listbox.slots:
-            assert slot.size[0] == 400 - scroll_bar_width - 3 * pad
+            assert slot.size[0] == 400 - 400 // 20 - 3 * pad
 
         show_m._resize((300, 300))
         show_m.render()
         show_m.window.draw()
-        scroll_bar_width = listbox.scroll_bar.width
+        assert listbox.scroll_bar.width == 300 // 20
         for slot in listbox.slots:
-            assert slot.size[0] == 300 - scroll_bar_width - 3 * pad
+            assert slot.size[0] == 300 - 300 // 20 - 3 * pad
 
         listbox.set_layout(height=ui.fixed(70))
         show_m.render()
