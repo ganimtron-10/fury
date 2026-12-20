@@ -612,6 +612,12 @@ def test_streamlines_filtered_streamlines_after_roi_bake():
     assert kept_ids == [0, 2]
     assert filter_ids == [1]
 
+    wobj.roi_mask = None
+    with render_manager(wobj, width=8, position=(1, 2, 10), target=(1, 2, 0)):
+        kept_ids, filter_ids = wobj.filtered_streamlines()
+    assert kept_ids == [0, 1, 2]
+    assert filter_ids == []
+
 
 @pytest.mark.parametrize("offset", [0.0, 100.0, -100.0])
 def test_streamtube_geometry_min_max_bounds(offset):

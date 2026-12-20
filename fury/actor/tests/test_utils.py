@@ -423,6 +423,8 @@ def test_read_buffer_returns_the_baked_gpu_data(sync_cpu):
     assert np.isnan(gpu[4:7]).all()
     if sync_cpu:
         np.testing.assert_array_equal(buffer.data, gpu)
+    else:
+        assert np.isnan(buffer.data).all()
 
 
 def test_read_buffer_before_upload_raises_clear_error():
