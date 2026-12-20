@@ -3782,7 +3782,20 @@ def test_playback_panel_moves_as_one():
     playback = ui.PlaybackPanel(width=700, position=(0, 0))
     playback._row.update_layout()
     before = _playback_edges(playback)
-    playback.set_position((120, 80))
+    children = len(playback._children)
+    for position in ((120, 80), (10, 10), (120, 80)):
+        playback.set_position(position)
     playback._row.update_layout()
     assert _playback_edges(playback) == before
+    assert len(playback._children) == children
     npt.assert_array_equal(playback.panel.get_position(), (125, 85))
+
+
+def test_playback_panel_keeps_its_buttons_together_when_narrow():
+    """A narrow panel squeezes the bar, not the panel that holds the buttons."""
+    fetch_viz_icons()
+    wide = ui.PlaybackPanel(width=700)
+    narrow = ui.PlaybackPanel(width=300)
+    for playback in (wide, narrow):
+        playback._row.update_layout()
+    assert narrow.panel.size[0] == wide.panel.size[0]

@@ -828,7 +828,7 @@ class PlaybackPanel(UI):
 
         self._progress_bar = LineSlider2D(
             initial_value=0,
-            length=self._width - 330,
+            length=max(self._width - 330, 10),
             line_width=9,
             text_template="",
             shape="disk",
@@ -836,7 +836,7 @@ class PlaybackPanel(UI):
         )
         self._progress_bar.track.color = (1, 0, 0)
 
-        self.panel.set_layout(padding=10, gap=10, align_cross=Align.CENTER)
+        self.panel.set_layout(padding=10, gap=10, shrink=0, align_cross=Align.CENTER)
         self.panel.add(self._play_pause_btn)
         self.panel.add(self._stop_btn)
         self.panel.add(self._loop_btn)
