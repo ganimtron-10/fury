@@ -25,7 +25,6 @@ from fury.lib import (
     register_wgpu_render_function,
 )
 from fury.material import (
-    PBR_MATERIALS,
     StreamlineBakedMaterial,
     StreamlinesMaterial,
     StreamtubeBakedMaterial,
@@ -111,6 +110,9 @@ def sphere(
         The thickness of the wireframe lines.
     impostor : bool, optional
         Render spheres as billboard impostors instead of geometry when ``True``.
+        Impostors only support smooth phong shading, so any other ``material``,
+        ``material_params``, ``wireframe=True`` or ``smooth=False`` falls back
+        to ``impostor=False`` with a warning.
 
     Returns
     -------
@@ -143,10 +145,10 @@ def sphere(
         np.float32
     )
 
-    if impostor and (material in PBR_MATERIALS or material_params):
-        logging.warning(
-            "impostor spheres do not support PBR materials or material_params; "
-            "falling back to impostor=False."
+    if impostor and (material != "phong" or material_params or wireframe or not smooth):
+        logger.warning(
+            "impostor spheres require smooth phong shading without wireframe "
+            "or material_params; falling back to impostor=False."
         )
         impostor = False
 

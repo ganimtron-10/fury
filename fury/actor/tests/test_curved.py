@@ -22,7 +22,7 @@ from fury.actor.tests._helpers import (
     snapshot_mask,
     validate_actors,
 )
-from fury.lib import BufferUsage
+from fury.lib import AmbientLight, BufferUsage, DirectionalLight
 from fury.material import (
     StreamlineBakedMaterial,
     StreamlinesMaterial,
@@ -839,8 +839,90 @@ def test_sphere_impostor_falls_back_for_pbr_material(caplog):
         obj = actor.sphere(CENTERS, impostor=True, material="standard")
 
     assert type(obj.material) is PBR_MATERIAL_TYPES["standard"]
-    assert "impostor spheres do not support PBR materials" in caplog.text
+    assert "impostor spheres require smooth phong shading" in caplog.text
     assert "falling back to impostor=False" in caplog.text
+
+
+@pytest.mark.parametrize("material", ["nonsense", "toon"])
+def test_sphere_rejects_unknown_material_with_impostor(material):
+    """An unknown material name raises instead of being ignored."""
+    with pytest.raises(ValueError, match="Unsupported material"):
+        actor.sphere(CENTERS, material=material)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"material": "basic"}, {"wireframe": True}, {"smooth": False}],
+)
+def test_sphere_impostor_falls_back_for_unsupported_options(kwargs, caplog):
+    """Options an impostor cannot draw switch to a mesh and warn."""
+    with caplog.at_level(logging.WARNING):
+        obj = actor.sphere(CENTERS, **kwargs)
+
+    assert not hasattr(obj, "billboard_mode")
+    assert "falling back to impostor=False" in caplog.text
+    if "wireframe" in kwargs:
+        assert obj.material.wireframe is True
+    if "material" in kwargs:
+        assert type(obj.material).__name__ == "MeshBasicMaterial"
+
+
+def test_sphere_impostor_default_stays_impostor(caplog):
+    """Plain phong spheres keep the cheap impostor path without warnings."""
+    with caplog.at_level(logging.WARNING):
+        obj = actor.sphere(CENTERS)
+
+    assert obj.billboard_mode == "impostor"
+    assert "falling back" not in caplog.text
+
+
+def _unlit_scene_pixel(world_object):
+    """
+    Render one object lit only from behind with no ambient light.
+
+    The background is white so a black pixel proves the object was drawn.
+
+    Parameters
+    ----------
+    world_object : WorldObject
+        Object centred at the origin, viewed from +z.
+
+    Returns
+    -------
+    ndarray, shape (3,)
+        RGB value of the centre pixel.
+    """
+    back_light = DirectionalLight(intensity=2.0)
+    back_light.local.position = (0, 0, -10)
+    scene = window.Scene(
+        background=(1, 1, 1, 1), lights=[AmbientLight(intensity=0.0), back_light]
+    )
+    scene.add(world_object)
+    show_m = window.ShowManager(
+        scene=scene,
+        size=(100, 100),
+        window_type="offscreen",
+        pixel_ratio=1,
+        camera_light=False,
+    )
+    try:
+        for _ in range(3):
+            show_m.render()
+            show_m.window.draw()
+        image = np.asarray(show_m.snapshot())
+    finally:
+        show_m.close()
+    return image[50, 50, :3].astype(int)
+
+
+def test_sphere_impostor_stays_black_when_unlit():
+    """A surface that receives no light is black, like the mesh sphere."""
+    mesh = _unlit_scene_pixel(
+        actor.sphere(CENTERS, colors=(1, 1, 1), radii=1.0, impostor=False)
+    )
+    impostor = _unlit_scene_pixel(actor.sphere(CENTERS, colors=(1, 1, 1), radii=1.0))
+    assert mesh.max() < 10
+    assert impostor.max() < 10
 
 
 @pytest.mark.parametrize("mesh_material", ["standard", "physical"])
