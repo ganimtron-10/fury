@@ -4,10 +4,8 @@ import numpy as np
 from scipy import sparse
 
 from fury.lib import (
-    AffineTransform,
     Buffer,
     GfxGroup,
-    RecursiveTransform,
     WorldObject,
     gfx_wgpu,
 )
@@ -61,7 +59,50 @@ def set_group_opacity(group, opacity):
     opacity = validate_opacity(opacity)
 
     for child in group.children:
-        child.material.opacity = opacity
+        set_opacity(child, opacity)
+
+
+def _first_opacity(group):
+    """
+    Find the opacity of the first descendant with a material.
+
+    Parameters
+    ----------
+    group : Group
+        The group of actors, which may contain nested groups.
+
+    Returns
+    -------
+    float or None
+        The opacity, or None when no descendant has a material.
+    """
+    for child in group.children:
+        if isinstance(child, GfxGroup):
+            nested = _first_opacity(child)
+            if nested is not None:
+                return nested
+        elif child.material is not None:
+            return child.material.opacity
+    return None
+
+
+def get_group_opacity(group):
+    """
+    Get the opacity of the first actor with a material in a group.
+
+    Parameters
+    ----------
+    group : Group
+        The group of actors, which may contain nested groups.
+
+    Returns
+    -------
+    float
+        The opacity of the first descendant that has a material, or 1.0 when
+        there is none.
+    """
+    opacity = _first_opacity(group)
+    return 1.0 if opacity is None else opacity
 
 
 def set_opacity(actor, opacity):
@@ -218,12 +259,7 @@ def apply_affine_to_actor(actor, affine):
     if not isinstance(affine, np.ndarray) or affine.shape != (4, 4):
         raise ValueError("affine must be a 4x4 numpy array.")
 
-    affine_transform = AffineTransform(
-        state_basis="matrix", matrix=affine, is_camera_space=True
-    )
-    recursive_transform = RecursiveTransform(affine_transform)
-    actor.local = affine_transform
-    actor.world = recursive_transform
+    actor.local.matrix = affine
 
 
 def read_buffer(buffer, *, sync_cpu=True):

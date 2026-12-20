@@ -46,6 +46,31 @@ from fury.utils import (
 )
 
 
+def _data_value_range(data):
+    """
+    Compute a color range that renders the data, ignoring NaN voxels.
+
+    Parameters
+    ----------
+    data : ndarray
+        Volume data.
+
+    Returns
+    -------
+    tuple of float
+        The ``(min, max)`` of the finite values. A constant volume gets a unit
+        wide range centered on its value, and a volume with no finite values
+        gets ``(0, 1)``.
+    """
+    finite = data[np.isfinite(data)]
+    if finite.size == 0:
+        return (0.0, 1.0)
+    low, high = float(finite.min()), float(finite.max())
+    if low == high:
+        return (low - 0.5, high + 0.5)
+    return (low, high)
+
+
 def data_slicer(
     data,
     *,
@@ -89,7 +114,7 @@ def data_slicer(
         An actor containing the generated slice with the specified properties.
     """
     if value_range is None:
-        value_range = (np.min(data), np.max(data))
+        value_range = _data_value_range(data)
 
     if visibility is None:
         visibility = (True, True, True)
