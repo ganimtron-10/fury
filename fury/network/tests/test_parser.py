@@ -200,3 +200,69 @@ def test_empty_network_roundtrip():
         assert res[0].shape == (0, 3)
         assert res[1].shape == (0, 2)
         assert res[2].shape == (0, 4)
+
+
+XNET_TWO_DIMENSIONAL_POSITIONS = (
+    "#vertices 3\n"
+    '"a"\n'
+    '"b"\n'
+    '"c"\n'
+    "#edges nonweighted undirected\n"
+    "0 1\n"
+    '#v "Position" v2\n'
+    "1 2\n"
+    "3 4\n"
+    "5 6\n"
+)
+
+
+def test_xnet_two_dimensional_positions_have_zero_z():
+    first = parse_network(XNET_TWO_DIMENSIONAL_POSITIONS, "xnet")[0]
+    second = parse_network(XNET_TWO_DIMENSIONAL_POSITIONS, "xnet")[0]
+
+    npt.assert_array_equal(first[:, :2], [[1, 2], [3, 4], [5, 6]])
+    npt.assert_array_equal(first[:, 2], [0, 0, 0])
+    npt.assert_array_equal(first, second)
+
+
+def test_xnet_three_dimensional_positions_keep_z():
+    data = XNET_TWO_DIMENSIONAL_POSITIONS.replace(
+        '"Position" v2\n1 2\n3 4\n5 6\n', '"Position" v3\n1 2 7\n3 4 8\n5 6 9\n'
+    )
+    nodes = parse_network(data, "xnet")[0]
+
+    npt.assert_array_equal(nodes[:, 2], [7, 8, 9])
+
+
+@pytest.mark.parametrize(
+    "gml",
+    [
+        "# comment here\ngraph [ node [ id 0 ] ]",
+        "# a b\n  # c d\ngraph [\n# e f\n node [ id 0 ]\n]",
+        "graph [ node [ id 0 ] ]\n# a b\r\n",
+    ],
+)
+def test_gml_comment_lines_are_ignored(gml):
+    nodes, edges, _ = parse_network(gml, "gml")
+
+    assert nodes.shape == (1, 3)
+    assert edges.shape[0] == 0
+
+
+def test_gml_hash_inside_a_quoted_string_is_not_a_comment():
+    gml = (
+        'graph [\n node [ id 0 label "first line\n# second line" ]\n'
+        ' node [ id 1 label "a # b" ]\n]'
+    )
+    nodes, _, _ = parse_network(gml, "gml")
+
+    assert nodes.shape == (2, 3)
+
+
+def test_xnet_mixed_position_components_zero_only_missing_z():
+    data = XNET_TWO_DIMENSIONAL_POSITIONS.replace(
+        '"Position" v2\n1 2\n3 4\n5 6\n', '"Position" v3\n1 2\n3 4 5\n6 7\n'
+    )
+    nodes = parse_network(data, "xnet")[0]
+
+    npt.assert_array_equal(nodes[:, 2], [0, 5, 0])

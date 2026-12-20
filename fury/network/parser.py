@@ -252,7 +252,9 @@ class GEXFParser(BaseParser):
 class GMLParser(BaseParser):
     """Parses and Writes GML (Graph Modeling Language) efficiently."""
 
-    _TOKEN_PATTERN = re.compile(r'"(?:\\.|[^"\\])*"|[\[\]]|[^\s\[\]]+')
+    _TOKEN_PATTERN = re.compile(
+        r'"(?:\\.|[^"\\])*"|(?P<comment>(?m:^[ \t]*#[^\n]*))|[\[\]]|[^\s\[\]]+'
+    )
 
     def parse(self, data):
         """
@@ -272,7 +274,11 @@ class GMLParser(BaseParser):
             - colors (np.ndarray): Shape (N, 4) float32 array of node colors (RGBA).
         """
 
-        token_iter = (m.group(0) for m in self._TOKEN_PATTERN.finditer(data))
+        token_iter = (
+            m.group(0)
+            for m in self._TOKEN_PATTERN.finditer(data)
+            if m.lastgroup != "comment"
+        )
 
         def parse_gml_level(iterator):
             """
@@ -528,6 +534,7 @@ class XNETParser(BaseParser):
                             if len(v_parts) >= 2:
                                 nodes_xyz[i, 0] = float(v_parts[0])
                                 nodes_xyz[i, 1] = float(v_parts[1])
+                                nodes_xyz[i, 2] = 0.0
                             if len(v_parts) >= 3:
                                 nodes_xyz[i, 2] = float(v_parts[2])
                         except ValueError:
