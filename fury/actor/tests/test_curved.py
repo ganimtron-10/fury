@@ -1107,4 +1107,6 @@ def test_ellipsoid_impostor_singular_transform():
 def test_cylinder_accepts_numpy_integer_sectors():
     obj = actor.cylinder(np.zeros((1, 3)), sectors=np.int64(12))
     reference = actor.cylinder(np.zeros((1, 3)), sectors=12)
-    assert obj.geometry.positions.data.shape == reference.geometry.positions.data.shape
+    np.testing.assert_array_equal(
+        obj.geometry.positions.data, reference.geometry.positions.data
+    )

@@ -105,3 +105,5 @@ def test_warn_on_args_to_kwargs_propagates_inner_type_error():
         func(1, b=2)
     with pytest.raises(TypeError, match="inner failure"):
         func(1)
+    with pytest.raises(TypeError):
+        func(1, 2, 3, 4)
