@@ -25,7 +25,11 @@ fn vs_main(in: VertexInput) -> Varyings {
 
     // Fetch per-billboard sizes encoded in normals buffer (duplicated per vertex)
     let raw_size = load_s_normals(billboard_index * 6);
-    let size = raw_size.xy;
+    let world_scale = vec2<f32>(
+        length(u_wobject.world_transform[0].xyz),
+        length(u_wobject.world_transform[1].xyz),
+    );
+    let size = raw_size.xy * world_scale;
 
     // Calculate billboard vertex position in world space
     let billboard_offset = local_pos.x * cam_right * size.x + local_pos.y * cam_up * size.y;
