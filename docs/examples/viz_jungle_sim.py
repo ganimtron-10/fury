@@ -793,6 +793,7 @@ def add_button(panel, text, position, size, on_click):
         Called with the click event.
     """
     button = ui.TextButton2D(text, size=size, font_size=13, states=BUTTON_STATES)
+    button.child.color = (1.0, 1.0, 1.0)
     button.on_clicked = on_click
     panel.add_element(button, position)
 
@@ -842,9 +843,11 @@ control_panel = ui.TabUI(
     tab_titles=["Global", "Lion", "Elephant", "Deer"],
     startup_tab_id=0,
     font_size=16,
-    active_color=(0.2, 0.5, 0.8),
-    inactive_color=(0.3, 0.3, 0.3),
+    active_color=(0.2, 0.5, 0.8, 1.0),
+    inactive_color=(0.12, 0.18, 0.12, 1.0),
 )
+for tab in control_panel.tabs:
+    tab.text_block.color = (1.0, 1.0, 1.0)
 sliders = []
 
 
@@ -874,7 +877,7 @@ def add_slider(tab, y, name, values, key, *, low=0.0, high=3.0):
         initial_value=1.0,
         min_value=low,
         max_value=high,
-        length=170,
+        length=160,
         font_size=13,
         text_template="{value:.1f}x",
     )
@@ -883,7 +886,7 @@ def add_slider(tab, y, name, values, key, *, low=0.0, high=3.0):
         values[key] = slider.value
 
     slider.on_change = on_change
-    control_panel.add_element(tab, slider, (130, y))
+    control_panel.add_element(tab, slider, (125, y))
     sliders.append(slider)
 
 
@@ -923,6 +926,7 @@ for row, (key, label, high) in enumerate(
 reset_button = ui.TextButton2D(
     "RESET ALL FACTORS", size=(250, 26), font_size=13, states=BUTTON_STATES
 )
+reset_button.child.color = (1.0, 1.0, 1.0)
 reset_button.on_clicked = reset_factors
 control_panel.add_element(0, reset_button, (20, 590))
 
