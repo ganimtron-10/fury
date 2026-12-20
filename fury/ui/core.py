@@ -1529,7 +1529,8 @@ class TextBlock2D(UI):
             This component, so calls can be chained.
         """
         super().set_layout(**properties)
-        self._wrap_to_box()
+        if self._layout_node.parent is None:
+            self._wrap_to_box()
         self._text_changed()
         return self
 
@@ -1537,15 +1538,15 @@ class TextBlock2D(UI):
         """
         Resize the text box to the size the layout computed.
 
-        A fixed-size block does not wrap its text because of a layout: only
-        :meth:`resize` makes it wrap, as outside a layout.
+        A fixed-size block does not wrap its text because of a layout, unless
+        :meth:`resize` already made it wrap: then it wraps at the new width.
 
         Parameters
         ----------
         size : (int, int)
             The computed width and height in pixels.
         """
-        if self.dynamic_bbox:
+        if self.dynamic_bbox or self._wrap_box_width is not None:
             self.resize(size)
         else:
             self.update_bounding_box(size=size)

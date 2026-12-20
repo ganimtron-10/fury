@@ -939,6 +939,29 @@ def test_fixed_size_text_does_not_wrap_in_a_layout():
     )
 
 
+def test_resized_text_wraps_at_the_width_a_layout_gives_it():
+    text = "this message is quite a bit wider than its box"
+    block = ui.TextBlock2D(text=text, size=(300, 80))
+    block.resize((300, 80))
+    box = ui.LayoutBox(width=120)
+    box.add(block, width=grow())
+    box.update_layout()
+    assert block.size[0] == 120
+    assert block.get_text_actor_size()[0] <= 120
+
+
+def test_wrapping_text_in_a_layout_keeps_its_natural_width_after_set_layout():
+    text = "this message is quite a bit wider than its box"
+    block = ui.TextBlock2D(text=text, dynamic_bbox=True)
+    block.resize((40, 20))
+    box = ui.LayoutBox(width=400)
+    box.add(block)
+    box.update_layout()
+    width = block.get_text_actor_size()[0]
+    block.set_layout(margin=2)
+    assert block.get_text_actor_size()[0] == width
+
+
 def test_resized_text_follows_the_content_box_when_the_padding_changes():
     text = "go to the sun and a box of ice for us all"
     block = ui.TextBlock2D(text=text, size=(100, 200))
