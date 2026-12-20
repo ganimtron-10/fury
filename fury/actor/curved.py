@@ -1513,52 +1513,80 @@ def _estimate_streamtube_buffer_size(
     if lengths.size == 0:
         return 0
 
-    tube_sides = int(segments)
-    max_line_length = int(lengths.max(initial=0))
-    n_lines = int(lengths.size)
-
-    segments_per_line = np.maximum(lengths - 1, 0)
-
-    ring_vertices_per_line = lengths * tube_sides
-    cap_vertex_count = 2 if end_caps else 0
-    vertices_per_line = ring_vertices_per_line + cap_vertex_count
-
-    ring_triangles_per_line = segments_per_line * tube_sides * 2
-    cap_triangles_per_line = (tube_sides * 2) if end_caps else 0
-    triangles_per_line = ring_triangles_per_line + cap_triangles_per_line
-
-    total_vertices = int(vertices_per_line.astype(np.uint64).sum())
-    total_triangles = int(triangles_per_line.astype(np.uint64).sum())
-
-    line_data_bytes = int(n_lines * max_line_length * 3 * 4)
-    length_buffer_bytes = int(n_lines * 4)
-    color_buffer_bytes = int(n_lines * color_components * 4)
-    vertex_offset_bytes = int(n_lines * 4)
-    triangle_offset_bytes = int(n_lines * 4)
-
-    positions_bytes = int(total_vertices * 3 * 4)
-    normals_bytes = int(total_vertices * 3 * 4)
-    vertex_colors_bytes = int(total_vertices * color_components * 4)
-    indices_bytes = int(total_triangles * 3 * 4)
-
-    return (
-        line_data_bytes
-        + length_buffer_bytes
-        + color_buffer_bytes
-        + vertex_offset_bytes
-        + triangle_offset_bytes
-        + positions_bytes
-        + normals_bytes
-        + vertex_colors_bytes
-        + indices_bytes
+    vertices, triangles = _streamtube_line_counts(lengths, segments, end_caps)
+    return _streamtube_batch_bytes(
+        int(lengths.size),
+        int(lengths.max(initial=0)),
+        int(vertices.astype(np.uint64).sum()),
+        int(triangles.astype(np.uint64).sum()),
+        color_components,
     )
+
+
+def _streamtube_line_counts(lengths, segments, end_caps):
+    """
+    Count the vertices and triangles generated for each line.
+
+    Parameters
+    ----------
+    lengths : ndarray, shape (N,)
+        Number of points in each line.
+    segments : int
+        Number of radial segments used to build the tube cross-section.
+    end_caps : bool
+        If ``True``, caps are generated on both ends of each tube.
+
+    Returns
+    -------
+    vertices : ndarray, shape (N,)
+        Vertex count per line.
+    triangles : ndarray, shape (N,)
+        Triangle count per line.
+    """
+    tube_sides = int(segments)
+    vertices = lengths * tube_sides + (2 if end_caps else 0)
+    triangles = np.maximum(lengths.astype(np.int64) - 1, 0) * tube_sides * 2 + (
+        tube_sides * 2 if end_caps else 0
+    )
+    return vertices, triangles
+
+
+def _streamtube_batch_bytes(
+    n_lines, max_line_length, total_vertices, total_triangles, color_components
+):
+    """
+    Compute the buffer bytes needed by one batch of streamtube lines.
+
+    Parameters
+    ----------
+    n_lines : int
+        Number of lines in the batch.
+    max_line_length : int
+        Number of points of the longest line, which pads every line.
+    total_vertices : int
+        Vertices generated for the whole batch.
+    total_triangles : int
+        Triangles generated for the whole batch.
+    color_components : int
+        Number of color channels stored per line or vertex.
+
+    Returns
+    -------
+    int
+        Total bytes across all planned buffer allocations of the batch.
+    """
+    line_data_bytes = n_lines * max_line_length * 3 * 4
+    per_line_bytes = n_lines * (4 + color_components * 4 + 4 + 4)
+    per_vertex_bytes = total_vertices * (3 + 3 + color_components) * 4
+    indices_bytes = total_triangles * 3 * 4
+    return line_data_bytes + per_line_bytes + per_vertex_bytes + indices_bytes
 
 
 def _split_streamtube_lines(
     lines, *, segments, end_caps, color_components, max_buffer_size
 ):
     """
-    Split lines into batches derived from total/available buffer ratio.
+    Split lines into consecutive batches that each fit the buffer size.
 
     Parameters
     ----------
@@ -1609,14 +1637,30 @@ def _split_streamtube_lines(
     if full_required <= max_buffer_size:
         return [lines]
 
-    import math
-
-    n_batches = max(1, int(math.ceil(full_required / max_buffer_size)))
-    batch_size = int(math.ceil(len(lines) / n_batches))
-
-    return [
-        lines[start : start + batch_size] for start in range(0, len(lines), batch_size)
-    ]
+    vertices, triangles = _streamtube_line_counts(line_lengths, segments, end_caps)
+    batches = []
+    start = 0
+    count = longest_len = batch_vertices = batch_triangles = 0
+    vertices = vertices.tolist()
+    triangles = triangles.tolist()
+    for index, length in enumerate(line_lengths.tolist()):
+        needed = _streamtube_batch_bytes(
+            count + 1,
+            max(longest_len, length),
+            batch_vertices + vertices[index],
+            batch_triangles + triangles[index],
+            color_components,
+        )
+        if count and needed > max_buffer_size:
+            batches.append(lines[start:index])
+            start = index
+            count = longest_len = batch_vertices = batch_triangles = 0
+        count += 1
+        longest_len = max(longest_len, length)
+        batch_vertices += vertices[index]
+        batch_triangles += triangles[index]
+    batches.append(lines[start:])
+    return batches
 
 
 def _create_streamtube_baked(
@@ -1846,9 +1890,9 @@ def _create_streamtube_baked(
     if all(line.size == 0 for line in lines_arr):
         min_point = max_point = np.zeros(3, dtype=np.float32)
     # Placeholder positions feed the mesh bounding box before GPU baking, so
-    # they must lie within the data extrema, not at the origin.
-    positions_data[:] = min_point
-    positions_data[1] = max_point
+    # they span the data extrema padded by the tube radius.
+    positions_data[:] = min_point - radius
+    positions_data[1] = max_point + radius
 
     if use_per_point_colors:
         vertex_idx = 0
@@ -1979,6 +2023,9 @@ def _slice_colors_for_lines(colors, start_idx, end_idx):
     """
     if colors is None:
         return None
+    if isinstance(colors, (list, tuple)) and len(colors) > 0:
+        if isinstance(colors[0], np.ndarray) and colors[0].ndim == 2:
+            return colors[start_idx:end_idx]
     colors_arr = np.asarray(colors)
     if colors_arr.ndim == 2 and colors_arr.shape[0] > 1:
         return colors_arr[start_idx:end_idx]
@@ -2269,8 +2316,8 @@ def streamtube(
     and then renders with a standard material. The backend parameter defaults
     to ``"gpu"`` for optimal performance. Set ``backend="cpu"`` to force CPU-based
     geometry generation as a fallback option. When buffers would exceed device
-    limits, the data is split into evenly sized batches based on the ratio of
-    estimated total size to available buffer size.
+    limits, the lines are split into consecutive batches that each fit the
+    available buffer size.
     """
     if lines is None or not hasattr(lines, "__iter__"):
         raise ValueError("lines must be an iterable of arrays")
@@ -2306,6 +2353,12 @@ def streamtube(
         if colors.ndim == 2 and len(colors) == 1:
             # A single color: collapse to 1-D so it is tiled across all lines.
             colors = colors[0]
+
+    if is_per_point and len(colors) != len(lines_list):
+        raise ValueError(
+            f"Per-point colors list must have {len(lines_list)} arrays, "
+            f"got {len(colors)}"
+        )
 
     color_components = _resolve_color_components_for_streamtube(colors, backend)
     wgpu_device = gfx_wgpu.get_shared().device

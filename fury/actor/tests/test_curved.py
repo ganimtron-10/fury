@@ -7,6 +7,7 @@ import pytest
 from fury import actor, window
 from fury.actor.curved import (
     _estimate_streamtube_buffer_size,
+    _slice_colors_for_lines,
     _split_streamtube_lines,
 )
 from fury.actor.tests._helpers import (
@@ -273,7 +274,7 @@ def test_streamtube_gpu_invalid_inputs():
         )
 
 
-def test_streamtube_buffer_helpers_and_split_ratio():
+def test_streamtube_buffer_helpers_and_split_packing():
     """
     Buffer estimation and ratio-based splitting with device buffer
     limits.
@@ -309,7 +310,7 @@ def test_streamtube_buffer_helpers_and_split_ratio():
         == expected_total
     )
 
-    # Ratio-based batch count
+    # Greedy batch packing
     line_lengths = [5, 5, 5, 5, 5, 5]
     lines = _make_lines(line_lengths)
     total_needed = _estimate_streamtube_buffer_size(
@@ -323,9 +324,16 @@ def test_streamtube_buffer_helpers_and_split_ratio():
         color_components=3,
         max_buffer_size=max_buffer,
     )
-    expected_batches = math.ceil(total_needed / max_buffer)
-    assert len(batches) == expected_batches
+    assert len(batches) >= math.ceil(total_needed / max_buffer)
     assert sum(len(batch) for batch in batches) == len(lines)
+    for batch in batches:
+        needed = _estimate_streamtube_buffer_size(
+            np.array([len(line) for line in batch]),
+            segments=3,
+            end_caps=True,
+            color_components=3,
+        )
+        assert needed <= max_buffer
 
     with pytest.raises(
         ValueError,
@@ -612,7 +620,7 @@ def test_streamlines_filtered_streamlines_and_copy_src_usage():
 
 @pytest.mark.parametrize("offset", [0.0, 100.0, -100.0])
 def test_streamtube_geometry_min_max_bounds(offset):
-    """Test that streamtube geometry stores min/max points correctly."""
+    """Test that streamtube geometry stores the radius-padded min/max points."""
     lines = [
         np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 4.0, 6.0]], dtype=np.float32),
         np.array([[-5.0, -2.0, -1.0], [0.5, 1.0, 1.5]], dtype=np.float32),
@@ -626,21 +634,22 @@ def test_streamtube_geometry_min_max_bounds(offset):
 
     positions = mesh.geometry.positions.data
 
-    expected_min = np.array([-5.0, -2.0, -1.0], dtype=np.float32) + offset
-    expected_max = np.array([4.0, 10.0, 6.0], dtype=np.float32) + offset
+    radius = np.float32(0.1)
+    expected_min = np.array([-5.0, -2.0, -1.0], dtype=np.float32) + offset - radius
+    expected_max = np.array([4.0, 10.0, 6.0], dtype=np.float32) + offset + radius
 
     actual_min = positions[0]
     actual_max = positions[1]
 
-    assert np.allclose(actual_min, expected_min), (
+    assert np.allclose(actual_min, expected_min, atol=1e-4), (
         f"Min point mismatch: expected {expected_min}, got {actual_min}"
     )
-    assert np.allclose(actual_max, expected_max), (
+    assert np.allclose(actual_max, expected_max, atol=1e-4), (
         f"Max point mismatch: expected {expected_max}, got {actual_max}"
     )
 
     np.testing.assert_allclose(
-        mesh.get_bounding_box(), np.stack([expected_min, expected_max])
+        mesh.get_bounding_box(), np.stack([expected_min, expected_max]), atol=1e-4
     )
 
 
@@ -1102,3 +1111,47 @@ def test_ellipsoid_impostor_singular_transform():
     with render_manager(obj) as show_m:
         assert not snapshot_mask(render_snapshot(show_m)).any()
         assert show_m.renderer.get_pick_info((128, 128))["world_object"] is None
+
+
+def test_streamtube_batches_never_exceed_the_buffer_limit():
+    lines = [np.zeros((1000, 3))] * 2 + [np.zeros((2, 3))] * 998
+    lengths = np.array([len(line) for line in lines])
+    full = _estimate_streamtube_buffer_size(
+        lengths, segments=8, end_caps=True, color_components=3
+    )
+    limit = full // 2
+    batches = _split_streamtube_lines(
+        lines, segments=8, end_caps=True, color_components=3, max_buffer_size=limit
+    )
+    assert sum(len(batch) for batch in batches) == len(lines)
+    for batch in batches:
+        needed = _estimate_streamtube_buffer_size(
+            np.array([len(line) for line in batch]),
+            segments=8,
+            end_caps=True,
+            color_components=3,
+        )
+        assert needed <= limit
+
+
+def test_streamtube_per_point_colors_are_sliced_with_the_lines():
+    colors = [np.full((4, 3), i, dtype=np.float32) for i in range(6)]
+    sliced = _slice_colors_for_lines(colors, 2, 5)
+    assert len(sliced) == 3
+    np.testing.assert_array_equal(sliced[0], colors[2])
+    np.testing.assert_array_equal(sliced[-1], colors[4])
+    single = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    assert _slice_colors_for_lines(single, 2, 5) is single
+    assert _slice_colors_for_lines("rgb", 2, 5) == "rgb"
+    per_line = np.eye(6, 3, dtype=np.float32)
+    np.testing.assert_array_equal(
+        _slice_colors_for_lines(per_line, 1, 3), per_line[1:3]
+    )
+
+
+def test_streamtube_bounding_box_is_the_tube_extent():
+    line = np.array([[100, 100, 100], [101, 100, 100], [102, 101, 100.0]])
+    tube = actor.streamtube([line.astype(np.float32)], radius=0.5, backend="gpu")
+    box = np.asarray(tube.get_bounding_box())
+    np.testing.assert_allclose(box[0], [99.5, 99.5, 99.5], atol=0.05)
+    np.testing.assert_allclose(box[1], [102.5, 101.5, 100.5], atol=0.05)
