@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import gzip
 from hashlib import sha256
 import json
 import os
@@ -10,6 +11,7 @@ import platform
 from shutil import copyfileobj
 import sys
 import tarfile
+from urllib.parse import unquote
 from urllib.request import urlopen
 import warnings
 import zipfile
@@ -200,7 +202,8 @@ def fetch_data(files, folder, *, data_size=None):
     files : dictionary
         For each file in `files` the value should be (url, sha). The file will
         be downloaded from url if the file does not already exist or if the
-        file exists but the sha checksum does not match.
+        file exists but the sha checksum does not match. When sha is None an
+        existing file is kept and a downloaded file is not verified.
     folder : str
         The directory where to save the file, the directory will be created if
         it does not already exist.
@@ -226,7 +229,9 @@ def fetch_data(files, folder, *, data_size=None):
     for f in files:
         url, sha = files[f]
         fullpath = pjoin(folder, f)
-        if os.path.exists(fullpath) and (_get_file_sha(fullpath) == sha.lower()):
+        if os.path.exists(fullpath) and (
+            sha is None or _get_file_sha(fullpath) == sha.lower()
+        ):
             continue
         all_skip = False
         print(f'Downloading "{f}" to {folder}')
@@ -281,7 +286,8 @@ def _make_fetcher(
         is to print nothing
     unzip : bool, optional
         Whether to unzip the file(s) after downloading them. Supports zip, gz,
-        and tar.gz files.
+        tar.gz and tar.bz2 files. A plain gz file is extracted next to the
+        archive without its .gz extension.
 
     Returns
     -------
@@ -305,15 +311,17 @@ def _make_fetcher(
                     root1 = f[: -(len(ext1) + 1)] if f.endswith(f".{ext1}") else f
                     ext2 = get_extension(root1)
                     if ext2 == "tar":
-                        ar = tarfile.open(pjoin(folder, f))
-                        ar.extractall(path=folder, filter="data")
-                        ar.close()
+                        with tarfile.open(pjoin(folder, f)) as archive:
+                            archive.extractall(path=folder, filter="data")
+                    elif ext1 == "gz":
+                        with gzip.open(pjoin(folder, f)) as source:
+                            with open(pjoin(folder, root1), "wb") as target:
+                                copyfileobj(source, target)
                     else:
                         raise ValueError("File extension is not recognized")
                 elif ext1 == "zip":
-                    z = zipfile.ZipFile(pjoin(folder, f), "r")
-                    z.extractall(folder, filter="data")
-                    z.close()
+                    with zipfile.ZipFile(pjoin(folder, f), "r") as archive:
+                        archive.extractall(folder)
                 else:
                     raise ValueError("File extension is not recognized")
 
@@ -378,6 +386,44 @@ async def _download(session, url, filename, *, size=None):
                     update_progressbar(progress, size)
 
 
+async def _download_gltf_files(urls, folder):
+    """
+    Download the files of one glTF model into a folder.
+
+    The files are saved under the percent-decoded name of their URL, because
+    that is the name the glTF file refers to.
+
+    Parameters
+    ----------
+    urls : list of dict
+        One entry per file with the keys ``download_url`` and ``size``.
+    folder : str
+        The directory the files are saved in. It is created when missing.
+
+    Returns
+    -------
+    f_names : list
+        The local file names.
+    folder : str
+        Path to the downloaded files.
+    """
+    if not os.path.exists(folder):
+        os.makedirs(folder)
+
+    d_urls = [file["download_url"] for file in urls]
+    sizes = [file["size"] for file in urls]
+    f_names = [unquote(url.split("/")[-1]) for url in d_urls]
+    f_paths = [pjoin(folder, name) for name in f_names]
+    zip_url = zip(d_urls, f_paths, sizes, strict=True)
+
+    async with aiohttp.ClientSession() as session:
+        await asyncio.gather(
+            *[_download(session, url, name, size=s) for url, name, s in zip_url]
+        )
+
+    return f_names, folder
+
+
 async def _fetch_gltf(name, mode):
     """
     Fetch glTF samples.
@@ -417,24 +463,8 @@ async def _fetch_gltf(name, mode):
         if urls is None:
             raise ValueError("Model name and mode combination doesn't exist")
 
-        path = pjoin(name, mode)
-        path = pjoin("glTF", path)
-        folder = pjoin(fury_home, path)
-        if not os.path.exists(folder):
-            os.makedirs(folder)
-
-        d_urls = [file["download_url"] for file in urls]
-        sizes = [file["size"] for file in urls]
-        f_names = [url.split("/")[-1] for url in d_urls]
-        f_paths = [pjoin(folder, name) for name in f_names]
-        zip_url = zip(d_urls, f_paths, sizes, strict=True)
-
-        async with aiohttp.ClientSession() as session:
-            await asyncio.gather(
-                *[_download(session, url, name, size=s) for url, name, s in zip_url]
-            )
-
-        return f_names, folder
+        path = pjoin("glTF", pjoin(name, mode))
+        return await _download_gltf_files(urls, pjoin(fury_home, path))
 
 
 @warn_on_args_to_kwargs()
