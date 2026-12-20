@@ -966,3 +966,96 @@ def test_text_survives_half_pixel_centering():
     parent.add(block._layout_node)
     solve(parent)
     npt.assert_allclose(block.get_text_actor_size()[1], one_line)
+
+
+@pytest.mark.parametrize(
+    "text,font_size",
+    [("Quality: 50", 26), ("Two words", 18), ("a b c d e f", 31)],
+)
+def test_text_fits_one_pixel_below_its_natural_width_and_wraps_below_that(
+    text, font_size
+):
+    """Text fits one pixel under its width and wraps when clearly narrower."""
+    block = ui.TextBlock2D(text=text, font_size=font_size, dynamic_bbox=True)
+    one_line = block.get_text_actor_size()[1]
+    natural = int(np.ceil(block.get_text_actor_size()[0]))
+    parent = LayoutNode(width=natural - 1, direction="column", align_cross="stretch")
+    parent.add(block._layout_node)
+    solve(parent)
+    npt.assert_allclose(block.get_text_actor_size()[1], one_line)
+
+    narrower = LayoutNode(width=natural - 3, direction="column", align_cross="stretch")
+    block2 = ui.TextBlock2D(text=text, font_size=font_size, dynamic_bbox=True)
+    narrower.add(block2._layout_node)
+    solve(narrower)
+    assert block2.get_text_actor_size()[1] > 1.5 * one_line
+
+
+@pytest.mark.parametrize(
+    "justification,vertical_justification",
+    [
+        ("left", "top"),
+        ("center", "middle"),
+        ("right", "bottom"),
+    ],
+)
+def test_text_alignment_respects_every_padding_side(
+    justification, vertical_justification
+):
+    """Text aligns inside the box minus its padding on all four sides."""
+    block = ui.TextBlock2D(
+        text="Hi",
+        size=(200, 100),
+        font_size=18,
+        justification=justification,
+        vertical_justification=vertical_justification,
+    )
+    block.set_position((10, 10))
+    block.set_layout(padding=(5, 20, 30, 40))
+    text_w, text_h = block.get_text_actor_size()
+    left, top = _text_top_left(block)
+
+    content_left, content_right = 10 + 40, 10 + 200 - 20
+    content_top, content_bottom = 10 + 5, 10 + 100 - 30
+    expected_left = {
+        "left": content_left,
+        "center": (content_left + content_right - text_w) / 2,
+        "right": content_right - text_w,
+    }[justification]
+    expected_top = {
+        "top": content_top,
+        "middle": (content_top + content_bottom - text_h) / 2,
+        "bottom": content_bottom - text_h,
+    }[vertical_justification]
+    npt.assert_allclose((left, top), (expected_left, expected_top), atol=2)
+
+
+def test_text_measure_follows_the_font_size():
+    """A new font size is measured again instead of served from the cache."""
+    block = ui.TextBlock2D(text="Measure me", font_size=18, dynamic_bbox=True)
+    parent = LayoutNode()
+    parent.add(block._layout_node)
+    small = solve(parent).width
+    block.font_size = 40
+    large = solve(parent).width
+    assert large > small
+    assert large == int(np.ceil(block.get_text_actor_size()[0]))
+
+
+def test_measuring_text_keeps_its_wrap_width():
+    """Measuring at other widths must not change the width the text wraps at."""
+    block = ui.TextBlock2D(text="a few words that wrap", dynamic_bbox=True)
+    block.resize((120, 60))
+    wrap_width = block.actor.max_width
+    block._layout_node.measure(40)
+    block._layout_node.measure(None)
+    assert block.actor.max_width == wrap_width
+
+
+def test_text_resize_wraps_inside_the_padding():
+    """Resizing a padded block wraps the text at the width of its content box."""
+    block = ui.TextBlock2D(text="a few words that wrap", size=(100, 50))
+    block.set_layout(padding=(0, 10, 0, 10))
+    block.resize((100, 50))
+    npt.assert_allclose(block.actor.max_width, 80)
+    assert block.get_text_actor_size()[0] <= 80
