@@ -1434,3 +1434,5 @@ def test_data_slicer_ignores_nan_voxels_in_the_value_range():
 
 def test_data_slicer_renders_constant_volumes():
     assert _slicer_pixels(np.ones((8, 8, 8))) > 0
+    clim = actor.data_slicer(np.ones((8, 8, 8))).children[0].material.clim
+    assert clim[0] < 1.0 < clim[1]

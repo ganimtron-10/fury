@@ -59,7 +59,8 @@ def set_group_opacity(group, opacity):
     opacity = validate_opacity(opacity)
 
     for child in group.children:
-        set_opacity(child, opacity)
+        if isinstance(child, GfxGroup) or child.material is not None:
+            set_opacity(child, opacity)
 
 
 def _first_opacity(group):
@@ -259,6 +260,7 @@ def apply_affine_to_actor(actor, affine):
     if not isinstance(affine, np.ndarray) or affine.shape != (4, 4):
         raise ValueError("affine must be a 4x4 numpy array.")
 
+    actor.local.state_basis = "matrix"
     actor.local.matrix = affine
 
 

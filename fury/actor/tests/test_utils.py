@@ -513,6 +513,22 @@ def test_apply_affine_to_actor_keeps_following_the_parent():
     np.testing.assert_allclose(child.world.matrix[:3, 3], [0, 52, 0])
 
 
+def test_apply_affine_to_actor_keeps_shear():
+    moved = Mesh(Geometry(), Material())
+    affine = np.eye(4)
+    affine[0, 1] = 0.5
+    apply_affine_to_actor(moved, affine)
+    np.testing.assert_allclose(moved.local.matrix, affine)
+
+
+def test_group_opacity_skips_children_without_a_material():
+    group = Group()
+    mesh = Mesh(Geometry(), Material())
+    group.add(WorldObject(), mesh)
+    set_group_opacity(group, 0.3)
+    assert round(mesh.material.opacity, 2) == 0.3
+
+
 def test_apply_affine_to_actor_keeps_forward_direction():
     reference = Mesh(Geometry(), Material())
     moved = Mesh(Geometry(), Material())

@@ -1,5 +1,7 @@
 """Slicer actor for Fury."""
 
+import warnings
+
 import numpy as np
 
 from fury.actor import (
@@ -60,12 +62,19 @@ def _data_value_range(data):
     tuple of float
         The ``(min, max)`` of the finite values. A constant volume gets a unit
         wide range centered on its value, and a volume with no finite values
-        gets ``(0, 1)``.
+        gets ``(0, 1)``. The constant value maps to the middle of the colormap.
     """
-    finite = data[np.isfinite(data)]
-    if finite.size == 0:
-        return (0.0, 1.0)
-    low, high = float(finite.min()), float(finite.max())
+    if data.dtype.kind in "iub":
+        low, high = float(data.min()), float(data.max())
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            low, high = float(np.nanmin(data)), float(np.nanmax(data))
+        if not (np.isfinite(low) and np.isfinite(high)):
+            finite = data[np.isfinite(data)]
+            if finite.size == 0:
+                return (0.0, 1.0)
+            low, high = float(finite.min()), float(finite.max())
     if low == high:
         return (low - 0.5, high + 0.5)
     return (low, high)
