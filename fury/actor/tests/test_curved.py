@@ -594,20 +594,29 @@ def test_streamlines_helper_populates_buffers_without_roi():
     )
 
 
-def test_streamlines_filtered_streamlines_and_copy_src_usage():
-    """filtered_streamlines requests readback from a COPY_SRC buffer."""
+def test_streamlines_filtered_streamlines_after_roi_bake():
+    """filtered_streamlines reports the lines kept and removed by the ROI."""
     lines = [
-        np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float32),
-        np.array([[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], dtype=np.float32),
+        np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=np.float32),
+        np.array([[0, 5, 0], [1, 5, 0], [2, 5, 0]], dtype=np.float32),
+        np.array([[0, 1, 0], [1, 1, 0], [2, 1, 0]], dtype=np.float32),
     ]
-    wobj = actor.streamlines(lines, colors=(1.0, 0.0, 0.0))
+    roi_mask = np.zeros((4, 4, 4), dtype=np.uint8)
+    roi_mask[:, :2, :] = 1
+    wobj = actor.streamlines(lines, colors=(1.0, 0.0, 0.0), roi_mask=roi_mask)
 
     assert wobj.geometry.positions._wgpu_usage & BufferUsage.COPY_SRC
 
-    with pytest.raises(AttributeError) as exc_info:
-        wobj.filtered_streamlines()
-    assert "size" in str(exc_info.value)
-    assert "Buffer" in str(exc_info.value)
+    with render_manager(wobj, width=8, position=(1, 2, 10), target=(1, 2, 0)):
+        kept_ids, filter_ids = wobj.filtered_streamlines()
+    assert kept_ids == [0, 2]
+    assert filter_ids == [1]
+
+    wobj.roi_mask = None
+    with render_manager(wobj, width=8, position=(1, 2, 10), target=(1, 2, 0)):
+        kept_ids, filter_ids = wobj.filtered_streamlines()
+    assert kept_ids == [0, 1, 2]
+    assert filter_ids == []
 
 
 @pytest.mark.parametrize("offset", [0.0, 100.0, -100.0])

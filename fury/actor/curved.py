@@ -1077,8 +1077,12 @@ class StreamlinesActor(Line):
         tuple of lists
              A tuple (kept_ids, filter_ids) where kept_ids is a list of line ids
              that passed the ROI filter and filter_ids is a list of line ids that
-             were filtered out.
+             were filtered out. Without an ROI mask every line is kept. The
+             scene must have rendered once with the ROI set.
         """
+        if self._roi_mask_buffer is None:
+            return list(range(len(self._line_lengths))), []
+
         read_buffer(self.geometry.positions)
         kept_ids = []
         filter_ids = []

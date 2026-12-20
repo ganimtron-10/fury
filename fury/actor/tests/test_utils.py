@@ -6,6 +6,7 @@ from fury.actor import (
     Mesh,
     apply_affine_to_actor,
     apply_affine_to_group,
+    curved as curved_actor,
     data_slicer,
     ellipsoid_slicer,
     get_slices,
@@ -18,6 +19,7 @@ from fury.actor import (
     vector_field_slicer,
 )
 from fury.actor.slicer import _create_chunked_ellipsoid_field
+from fury.actor.tests._helpers import render_manager
 import fury.actor.utils as actor_utils
 from fury.lib import (
     AffineTransform,
@@ -399,19 +401,40 @@ def test_affine_transform_properties():
     assert actor.world.own == actor.local
 
 
-@pytest.mark.parametrize("sync_cpu", [True, False])
-def test_read_buffer_requires_underlying_wgpu_buffer(group_line_projection, sync_cpu):
-    actor_obj = group_line_projection.children[0]
-    buffer = actor_obj.geometry.positions
+def _roi_streamlines():
+    lines = [
+        np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=np.float32),
+        np.array([[0, 5, 0], [1, 5, 0], [2, 5, 0]], dtype=np.float32),
+    ]
+    roi_mask = np.zeros((4, 4, 4), dtype=np.uint8)
+    roi_mask[:, :2, :] = 1
+    return curved_actor.streamlines(lines, roi_mask=roi_mask)
 
-    with pytest.raises(AttributeError) as exc_info:
-        actor_utils.read_buffer(buffer, sync_cpu=sync_cpu)
-    assert "size" in str(exc_info.value)
-    assert "Buffer" in str(exc_info.value)
+
+@pytest.mark.parametrize("sync_cpu", [True, False])
+def test_read_buffer_returns_the_baked_gpu_data(sync_cpu):
+    lines = _roi_streamlines()
+    with render_manager(lines, width=8, position=(1, 2, 10), target=(1, 2, 0)):
+        buffer = lines.geometry.positions
+        gpu = actor_utils.read_buffer(buffer, sync_cpu=sync_cpu)
+    assert gpu.dtype == buffer.data.dtype
+    assert gpu.shape == buffer.data.shape
+    np.testing.assert_array_equal(gpu[:3], [[0, 0, 0], [1, 0, 0], [2, 0, 0]])
+    assert np.isnan(gpu[4:7]).all()
+    if sync_cpu:
+        np.testing.assert_array_equal(buffer.data, gpu)
+    else:
+        assert np.isnan(buffer.data).all()
+
+
+def test_read_buffer_before_upload_raises_clear_error():
+    lines = _roi_streamlines()
+    with pytest.raises(ValueError, match="render the scene"):
+        actor_utils.read_buffer(lines.geometry.positions)
 
 
 def test_read_buffer_rejects_non_buffer_instance():
-    with pytest.raises(ValueError, match="Expected a wgpu.Buffer instance."):
+    with pytest.raises(ValueError, match="Expected a pygfx Buffer instance."):
         actor_utils.read_buffer(np.zeros((2, 3), dtype=np.float32))
 
 
