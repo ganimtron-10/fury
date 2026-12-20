@@ -220,7 +220,8 @@ def save_image(
     arr : ndarray
         Array to save with shape (H, W) or (H, W, 1) or (H, W, 3) or (H, W, 4).
         Floating point arrays are rejected, except a 2D array saved as tiff,
-        which is stored as float32. Alpha is dropped, with a warning, when saving to jpeg, jpg or bmp.
+        which is stored as float32. Alpha is dropped, with a warning, when saving
+        to jpeg, jpg or bmp.
     filename : str or path-like
         Output filename. Should be png, bmp, jpeg, jpg, tiff, or tif file.
     compression_quality : int, optional

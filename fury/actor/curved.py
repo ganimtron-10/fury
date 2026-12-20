@@ -912,8 +912,7 @@ class StreamlinesActor(Line):
         expanded = _expand_streamline_thicknesses(
             values, self._line_lengths, self._line_offsets, self._out_capacity
         )
-        self._line_thicknesses_data = expanded
-        self._line_thicknesses_buffer.data[:] = expanded
+        self._line_thicknesses_data[:] = expanded
         self._line_thicknesses_buffer.update_full()
         self._line_thicknesses = values
 

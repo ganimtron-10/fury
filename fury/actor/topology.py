@@ -78,7 +78,8 @@ def surface(
         :func:`fury.material.create_mesh_material` for the supported keys.
     colors : str, tuple, list or ndarray, optional
         A per-vertex ``(N, 3)``/``(N, 4)`` array of any numeric dtype (values
-        above 1 are read as [0, 255]), or a single color as a hex string, RGB(A) in [0, 1], or RGB(A) in [0, 255].
+        above 1 are read as [0, 255]), or a single color as a hex string, RGB(A) in
+        [0, 1], or RGB(A) in [0, 255].
     texture : str, optional
         Path to the texture image file. For spherical imagery, use
         :func:`texture_on_sphere`.
