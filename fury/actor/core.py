@@ -5,7 +5,7 @@ import inspect
 import numpy as np
 from scipy.spatial.transform import Rotation as Rot
 
-from fury.actor import set_opacity
+from fury.actor import get_group_opacity, set_opacity
 from fury.colormap import normalize_colors
 from fury.geometry import (
     buffer_to_geometry,
@@ -123,9 +123,7 @@ class Actor:
             Opacity value between 0 (fully transparent) and 1 (fully opaque).
         """
         if isinstance(self, Group):
-            if len(self.children) == 0:
-                return 1.0
-            return self.children[0].material.opacity
+            return get_group_opacity(self)
         return self.material.opacity
 
     @opacity.setter
