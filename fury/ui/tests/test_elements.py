@@ -3048,6 +3048,89 @@ def test_checkbox_click_on_label_toggles_option():
     npt.assert_equal(checkbox.checked_labels, [])
 
 
+def _pointer_sequence(scene_ui, point, *, button=1, end=None, expect=None):
+    """Hover, press, optionally drag, and release at a point over a UI element."""
+    scene = window.Scene(background=(0, 0, 0))
+    show_manager = window.ShowManager(
+        scene=scene, size=(400, 600), window_type="offscreen", pixel_ratio=1
+    )
+    scene.add(scene_ui)
+    show_manager.render()
+    show_manager.window.draw()
+    target = show_manager.renderer.get_pick_info(point)["world_object"]
+    if expect is not None:
+        assert target is expect
+    kinds = [window.EventType.POINTER_ENTER, window.EventType.POINTER_DOWN]
+    if end is not None:
+        kinds.append(window.EventType.POINTER_DRAG)
+    kinds.append(window.EventType.POINTER_UP)
+    for kind in kinds:
+        x, y = end if kind == window.EventType.POINTER_DRAG else point
+        show_manager.renderer.dispatch_event(
+            window.PointerEvent(type=kind, x=x, y=y, target=target, button=button)
+        )
+    show_manager.close()
+
+
+def _label_point(checkbox, label):
+    """Return a point on the label background, clear of the glyphs."""
+    _, text = checkbox.options[label]
+    return tuple(text.get_position() + (2, 2))
+
+
+def test_checkbox_real_click_on_label_toggles_option(ui_context):
+    """A real click on the text of an option toggles it."""
+    checkbox = ui.Checkbox(labels=["AAAA", "BBBB"], position=(50, 50), font_size=30)
+
+    _pointer_sequence(
+        checkbox,
+        _label_point(checkbox, "BBBB"),
+        expect=checkbox.options["BBBB"][1].background.actor,
+    )
+
+    npt.assert_equal(checkbox.checked_labels, ["BBBB"])
+
+
+def test_radio_button_real_click_on_label_selects_option(ui_context):
+    """A real click on the text of a radio option selects it."""
+    radio = ui.RadioButton(labels=["AAAA", "BBBB"], position=(50, 50), font_size=30)
+
+    _pointer_sequence(
+        radio,
+        _label_point(radio, "BBBB"),
+        expect=radio.options["BBBB"][1].background.actor,
+    )
+
+    npt.assert_equal(radio.checked_labels, ["BBBB"])
+
+
+def test_textblock_background_forwards_every_pointer_callback(ui_context):
+    """Pointer callbacks of a TextBlock2D fire for events on its background."""
+    text = ui.TextBlock2D(
+        text="Hi", size=(200, 60), position=(50, 100), bg_color=(0.3, 0, 0)
+    )
+    calls = []
+    for name in ("pressed", "released", "clicked", "dragged"):
+        setattr(
+            text,
+            f"on_left_mouse_button_{name}",
+            lambda event, name=name: calls.append(name),
+        )
+    text.on_right_mouse_button_clicked = lambda event: calls.append("right clicked")
+    text.on_right_mouse_button_released = lambda event: calls.append("right released")
+
+    _pointer_sequence(text, (200, 140), expect=text.background.actor)
+    npt.assert_equal(calls, ["pressed", "clicked", "released"])
+
+    calls.clear()
+    _pointer_sequence(text, (200, 140), end=(210, 145))
+    npt.assert_equal(calls, ["pressed", "dragged", "released"])
+
+    calls.clear()
+    _pointer_sequence(text, (200, 140), button=2)
+    npt.assert_equal(calls, ["right clicked", "right released"])
+
+
 def test_checkbox_select_and_deselect_helpers():
     """select() and deselect() update state and the button toggle."""
     checkbox = ui.Checkbox(labels=["A", "B"])
