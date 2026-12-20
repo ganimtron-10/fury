@@ -1896,7 +1896,7 @@ class LineDoubleSlider2D(UI):
         self.on_value_changed = lambda ui: None
         self.on_moving_slider = lambda ui: None
 
-        self._values = [np.clip(v, min_value, max_value) for v in initial_values]
+        self._values = sorted(np.clip(v, min_value, max_value) for v in initial_values)
         range_val = max_value - min_value
         self._ratios = [(v - min_value) / range_val for v in self._values]
 
@@ -2083,6 +2083,7 @@ class LineDoubleSlider2D(UI):
         dist1 = abs(ratio - self._ratios[1])
 
         idx = 0 if dist0 < dist1 else 1
+        self.handle_down(idx)
         self.handle_move_callback(event, idx=idx)
 
     def handle_move_callback(self, event, *, idx=None):
@@ -2130,8 +2131,9 @@ class LineDoubleSlider2D(UI):
             self.max_value - self.min_value
         )
 
-        self.on_moving_slider(self)
         self._update_actors_position()
+        self.on_change(self)
+        self.on_moving_slider(self)
 
     def handle_release_callback(self, event, *, idx=None):
         """
@@ -2173,11 +2175,14 @@ class LineDoubleSlider2D(UI):
         val : float
             The minimum value.
         """
+        if not np.isfinite(val):
+            raise ValueError(f"min_value must be finite, got {val}.")
         if val >= self._max_value:
             raise ValueError(
                 f"min_value ({val}) must be less than max_value ({self._max_value})."
             )
         self._min_value = val
+        self._clamp_values_to_range()
 
     @property
     def max_value(self):
@@ -2201,11 +2206,72 @@ class LineDoubleSlider2D(UI):
         val : float
             The maximum value.
         """
+        if not np.isfinite(val):
+            raise ValueError(f"max_value must be finite, got {val}.")
         if val <= self._min_value:
             raise ValueError(
                 f"max_value ({val}) must be greater than min_value ({self._min_value})."
             )
         self._max_value = val
+        self._clamp_values_to_range()
+
+    def _ratio_of(self, value):
+        """
+        Convert a value to its position along the slider.
+
+        Parameters
+        ----------
+        value : float
+            A value within ``[min_value, max_value]``.
+
+        Returns
+        -------
+        float
+            The value as a ratio in ``[0, 1]``.
+        """
+        return (value - self.min_value) / (self.max_value - self.min_value)
+
+    def _clamp_values_to_range(self):
+        """Keep both values inside the range and refresh their ratios."""
+        previous = list(self._values)
+        self._values = [
+            float(np.clip(value, self.min_value, self.max_value))
+            for value in self._values
+        ]
+        self._ratios = [self._ratio_of(value) for value in self._values]
+        self._update_actors_position()
+        if self._values != previous:
+            self.on_value_changed(self)
+            self.on_change(self)
+            self.on_moving_slider(self)
+
+    def _set_handle_value(self, idx, val):
+        """
+        Set the value of one handle without crossing the other handle.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the handle (0 for left/bottom, 1 for right/top).
+        val : float
+            The new value. It is clamped to the slider range and to the
+            value of the other handle, as dragging does.
+
+        Raises
+        ------
+        ValueError
+            If ``val`` is not a finite number.
+        """
+        if not np.isfinite(val):
+            raise ValueError(f"The value of a handle must be finite, got {val}.")
+        lower = self.min_value if idx == 0 else self._values[0]
+        upper = self._values[1] if idx == 0 else self.max_value
+        self._values[idx] = float(np.clip(val, lower, upper))
+        self._ratios[idx] = self._ratio_of(self._values[idx])
+        self._update_actors_position()
+        self.on_value_changed(self)
+        self.on_change(self)
+        self.on_moving_slider(self)
 
     @property
     def left_disk_value(self):
@@ -2229,12 +2295,7 @@ class LineDoubleSlider2D(UI):
         val : float
             The new value.
         """
-        val = np.clip(val, self.min_value, self.max_value)
-        self._values[0] = val
-        range_val = self.max_value - self.min_value
-        self._ratios[0] = (val - self.min_value) / range_val if range_val != 0 else 0
-        self.on_moving_slider(self)
-        self._update_actors_position()
+        self._set_handle_value(0, val)
 
     @property
     def right_disk_value(self):
@@ -2258,12 +2319,7 @@ class LineDoubleSlider2D(UI):
         val : float
             The new value.
         """
-        val = np.clip(val, self.min_value, self.max_value)
-        self._values[1] = val
-        range_val = self.max_value - self.min_value
-        self._ratios[1] = (val - self.min_value) / range_val if range_val != 0 else 0
-        self.on_moving_slider(self)
-        self._update_actors_position()
+        self._set_handle_value(1, val)
 
 
 class RingSlider2D(Slider2D):
@@ -3187,15 +3243,26 @@ class RadioButton(ButtonGroup):
         label : str
             The label of the option that was clicked.
         """
+        selected_button, _ = self.options[label]
         for other in self.labels:
             if other == label:
                 continue
             other_button, _ = self.options[other]
             other_button.toggled = False
 
-        selected_button, _ = self.options[label]
         selected_button.toggled = True
         self._checked_labels = [label]
+
+    def select(self, label):
+        """
+        Select the option and clear the others.
+
+        Parameters
+        ----------
+        label : str
+            The label of the option to select.
+        """
+        self._handle_option_change(label)
 
 
 class ComboBox2D(UI):

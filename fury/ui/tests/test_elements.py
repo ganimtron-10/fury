@@ -1104,15 +1104,139 @@ def test_line_double_slider_2d_ratio_sync():
 
 
 def test_line_double_slider_2d_initial_order_swap():
-    """Test that initial_values with left > right respects the constraint."""
+    """Test that initial_values with left > right are put in order."""
     slider = ui.LineDoubleSlider2D(
         min_value=0,
         max_value=100,
         initial_values=(70, 30),
     )
 
-    npt.assert_equal(slider._values[0], 70)
-    npt.assert_equal(slider._values[1], 30)
+    npt.assert_equal(slider.left_disk_value, 30)
+    npt.assert_equal(slider.right_disk_value, 70)
+    npt.assert_allclose(slider._ratios, [0.3, 0.7])
+
+
+def test_line_double_slider_2d_setters_keep_handles_ordered():
+    """A handle set past the other one stops at it, as dragging does."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+
+    slider.left_disk_value = 90
+    npt.assert_equal(slider.left_disk_value, 80)
+    npt.assert_allclose(slider._ratios, [0.8, 0.8])
+
+    slider.right_disk_value = 10
+    npt.assert_equal(slider.right_disk_value, 80)
+
+    slider.left_disk_value = -5
+    npt.assert_equal(slider.left_disk_value, 0)
+
+
+def test_line_double_slider_2d_setters_reject_non_finite_values():
+    """A handle value that is not a number is refused and nothing changes."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+
+    with pytest.raises(ValueError, match="finite"):
+        slider.right_disk_value = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        slider.left_disk_value = float("inf")
+
+    npt.assert_equal([slider.left_disk_value, slider.right_disk_value], [20, 80])
+
+
+def test_line_double_slider_2d_new_range_clamps_values_and_ratios():
+    """Changing the range keeps the values inside it and the ratios in step."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+
+    slider.min_value = 50
+    npt.assert_equal([slider.left_disk_value, slider.right_disk_value], [50, 80])
+    npt.assert_allclose(slider._ratios, [0, 0.6])
+
+    slider.max_value = 60
+    npt.assert_equal([slider.left_disk_value, slider.right_disk_value], [50, 60])
+    npt.assert_allclose(slider._ratios, [0, 1])
+
+
+def test_line_double_slider_2d_setters_call_change_hooks():
+    """Setting a handle value calls every change hook in order."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+    calls = []
+    slider.on_value_changed = lambda ui_element: calls.append("value")
+    slider.on_change = lambda ui_element: calls.append("change")
+    slider.on_moving_slider = lambda ui_element: calls.append("moving")
+
+    slider.left_disk_value = 30
+
+    npt.assert_equal(calls, ["value", "change", "moving"])
+
+
+def test_line_double_slider_2d_range_setters_call_hooks_when_values_move():
+    """A range change that moves a handle reports it; one that does not is silent."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+    calls = []
+    slider.on_moving_slider = lambda ui_element: calls.append("moving")
+
+    slider.min_value = 10
+    npt.assert_equal(calls, [])
+
+    slider.min_value = 50
+    npt.assert_equal(calls, ["moving"])
+
+    slider.max_value = 60
+    npt.assert_equal(calls, ["moving", "moving"])
+
+
+def test_line_double_slider_2d_range_setters_reject_non_finite_values():
+    """A range limit that is not a number is refused and nothing changes."""
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(20, 80))
+
+    with pytest.raises(ValueError, match="finite"):
+        slider.min_value = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        slider.max_value = float("inf")
+
+    npt.assert_equal([slider.min_value, slider.max_value], [0, 100])
+    npt.assert_allclose(slider._ratios, [0.2, 0.8])
+
+
+def _press_drag_release(element, start, end):
+    """Press at start, drag to end, and release over a UI element."""
+    scene = window.Scene(background=(0, 0, 0))
+    show_manager = window.ShowManager(
+        scene=scene, size=(400, 600), window_type="offscreen", pixel_ratio=1
+    )
+    scene.add(element)
+    show_manager.render()
+    show_manager.window.draw()
+    target = show_manager.renderer.get_pick_info(start)["world_object"]
+    for kind, point in (
+        (window.EventType.POINTER_ENTER, start),
+        (window.EventType.POINTER_DOWN, start),
+        (window.EventType.POINTER_DRAG, end),
+        (window.EventType.POINTER_UP, end),
+    ):
+        show_manager.renderer.dispatch_event(
+            window.PointerEvent(
+                type=kind, x=point[0], y=point[1], target=target, button=1
+            )
+        )
+    show_manager.close()
+
+
+def test_line_double_slider_2d_dragging_the_track_moves_the_nearest_handle(
+    ui_context,
+):
+    """Pressing the track moves the nearest handle, and dragging keeps moving it."""
+    slider = ui.LineDoubleSlider2D(
+        position=(50, 200), length=200, initial_values=(20, 80)
+    )
+    changes = []
+    slider.on_change = lambda ui_element: changes.append(ui_element.left_disk_value)
+
+    _press_drag_release(slider, (130, 210), (160, 210))
+
+    npt.assert_allclose(slider.left_disk_value, 55)
+    npt.assert_equal(slider.right_disk_value, 80)
+    npt.assert_allclose(changes, [40, 55])
 
 
 def test_line_double_slider_2d_layout_horizontal():
@@ -1363,6 +1487,8 @@ def test_line_double_slider_2d_value_clamping():
 
     slider.left_disk_value = 200
     npt.assert_equal(slider.left_disk_value, 100)
+
+    slider = ui.LineDoubleSlider2D(min_value=0, max_value=100, initial_values=(0, 100))
 
     slider.right_disk_value = -50
     npt.assert_equal(slider.right_disk_value, 0)
@@ -3241,6 +3367,26 @@ def test_radio_button_enforces_single_selection():
     )
 
     npt.assert_equal(changed, [["Y"], ["Z"]])
+
+
+def test_radio_button_select_clears_the_other_options():
+    """Selecting an option in code leaves only that option checked."""
+    radio = ui.RadioButton(labels=["a", "b", "c"], checked_labels=["a"])
+
+    radio.select("b")
+
+    npt.assert_equal(radio.checked_labels, ["b"])
+    npt.assert_equal(
+        [radio.options[label][0].toggled for label in radio.labels],
+        [False, True, False],
+    )
+    with pytest.raises(KeyError):
+        radio.select("missing")
+    npt.assert_equal(radio.checked_labels, ["b"])
+    npt.assert_equal(
+        [radio.options[label][0].toggled for label in radio.labels],
+        [False, True, False],
+    )
 
 
 def test_radio_button_reclicking_selected_keeps_it_selected():
