@@ -1102,3 +1102,36 @@ def test_ellipsoid_impostor_singular_transform():
     with render_manager(obj) as show_m:
         assert not snapshot_mask(render_snapshot(show_m)).any()
         assert show_m.renderer.get_pick_info((128, 128))["world_object"] is None
+
+
+def test_ellipsoid_mesh_face_count_is_linear():
+    centers = np.random.default_rng(0).random((20, 3))
+    single = actor.ellipsoid(centers[:1], impostor=False)
+    many = actor.ellipsoid(centers, impostor=False)
+    faces_per_ellipsoid = single.geometry.indices.data.shape[0]
+    verts_per_ellipsoid = single.geometry.positions.data.shape[0]
+    indices = many.geometry.indices.data
+    assert indices.shape == (20 * faces_per_ellipsoid, 3)
+    assert indices.max() < 20 * verts_per_ellipsoid
+    owner = indices // verts_per_ellipsoid
+    assert np.all(owner[:, 0] == owner[:, 1])
+    assert np.all(owner[:, 0] == owner[:, 2])
+    np.testing.assert_array_equal(
+        np.bincount(owner[:, 0]), np.full(20, faces_per_ellipsoid)
+    )
+
+
+def test_ellipsoid_mesh_is_not_translated_twice():
+    centers = np.array([[5.0, 0, 0], [9, 0, 0]])
+    mesh = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=False)
+    impostor = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=True)
+    np.testing.assert_allclose(mesh.local.position, 0)
+    np.testing.assert_allclose(
+        mesh.get_world_bounding_box(), impostor.get_world_bounding_box(), atol=0.05
+    )
+
+
+def test_ellipsoid_mesh_nan_first_center_keeps_actor_at_origin():
+    centers = np.array([[np.nan, 0, 0], [9, 0, 0]])
+    mesh = actor.ellipsoid(centers, lengths=(1, 1, 1), impostor=False)
+    np.testing.assert_allclose(mesh.local.position, 0)
