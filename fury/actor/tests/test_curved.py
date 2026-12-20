@@ -1102,3 +1102,9 @@ def test_ellipsoid_impostor_singular_transform():
     with render_manager(obj) as show_m:
         assert not snapshot_mask(render_snapshot(show_m)).any()
         assert show_m.renderer.get_pick_info((128, 128))["world_object"] is None
+
+
+def test_cylinder_accepts_numpy_integer_sectors():
+    obj = actor.cylinder(np.zeros((1, 3)), sectors=np.int64(12))
+    reference = actor.cylinder(np.zeros((1, 3)), sectors=12)
+    assert obj.geometry.positions.data.shape == reference.geometry.positions.data.shape

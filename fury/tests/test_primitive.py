@@ -524,3 +524,17 @@ def test_prim_ring_error_handling():
 
     with npt.assert_raises(ValueError):
         fp.prim_ring(inner_radius=0.0, outer_radius=-1.0)
+
+
+def test_primitives_accept_numpy_integer_sectors():
+    verts, faces = fp.prim_cylinder(
+        radius=0.5, height=1, sectors=np.int64(12), capped=True
+    )
+    ref_verts, ref_faces = fp.prim_cylinder(radius=0.5, height=1, sectors=12)
+    npt.assert_array_equal(verts, ref_verts)
+    npt.assert_array_equal(faces, ref_faces)
+
+    verts, faces = fp.prim_disk(radius=0.5, sectors=np.int32(12))
+    ref_verts, ref_faces = fp.prim_disk(radius=0.5, sectors=12)
+    npt.assert_array_equal(verts, ref_verts)
+    npt.assert_array_equal(faces, ref_faces)

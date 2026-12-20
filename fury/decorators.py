@@ -231,6 +231,8 @@ def warn_on_args_to_kwargs(
 
                     return result
 
+                raise
+
         return wrapper
 
     return decorator
