@@ -579,3 +579,21 @@ def test_repeat_primitive_default_direction_keeps_vertices():
     )
     npt.assert_allclose(big_vertices[: len(vertices)], vertices + centers[0])
     npt.assert_allclose(big_vertices[len(vertices) :], vertices + centers[1])
+
+
+def test_repeat_primitive_tiled_float32_vertices_match_untiled():
+    rng = np.random.default_rng(5)
+    centers = rng.normal(size=(6, 3))
+    directions = rng.normal(size=(6, 3))
+    vertices, faces = fp.prim_box()
+    vertices = vertices.astype(np.float32)
+    untiled, _, _, _ = fp.repeat_primitive(
+        vertices.copy(), faces, centers, directions=directions
+    )
+    tiled_input = np.tile(vertices, (6, 1))
+    tiled, _, _, _ = fp.repeat_primitive(
+        tiled_input, faces, centers, directions=directions, have_tiled_verts=True
+    )
+    assert tiled.dtype == np.float32
+    assert tiled is tiled_input
+    npt.assert_allclose(tiled, untiled, atol=1e-5)

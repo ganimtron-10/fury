@@ -151,7 +151,8 @@ def _rotations_from_x_axis(directions):
     Parameters
     ----------
     directions : ndarray, shape (N, 3)
-        Direction vectors. A zero vector keeps the identity orientation.
+        Direction vectors. A zero vector keeps the identity orientation, and
+        non-finite directions give non-finite vertices.
 
     Returns
     -------
@@ -161,7 +162,7 @@ def _rotations_from_x_axis(directions):
     """
     directions = np.asarray(directions, dtype=np.float64)
     norms = np.linalg.norm(directions, axis=1)
-    nonzero = norms > 0
+    nonzero = norms != 0
     unit = np.zeros_like(directions)
     unit[nonzero] = directions[nonzero] / norms[nonzero, None]
 
@@ -306,6 +307,7 @@ def repeat_primitive(
         rotations = _rotations_from_x_axis(directions)
         if rotations is not None:
             unit_vertices = big_vertices.reshape(centers.shape[0], unit_verts_size, 3)
+            rotations = rotations.astype(big_vertices.dtype)
             big_vertices[...] = np.einsum(
                 "nij,nmj->nmi", rotations, unit_vertices
             ).reshape(big_vertices.shape)
