@@ -52,7 +52,7 @@ from fury.ui.core import (
     TextBlock2D,
 )
 from fury.ui.helpers import clip_overflow
-from fury.ui.layout import Align, Direction, grow, percent
+from fury.ui.layout import Align, Direction, LayoutRect, grow, percent
 
 TWO_PI = 2.0 * np.pi
 
@@ -582,6 +582,73 @@ class LineSlider2D(Slider2D):
             width = max(self._line_width, self.handle.size[0])
             height = self._length
         return np.array([width, height])
+
+    def resize(self, size):
+        """
+        Change the length of the slider.
+
+        Parameters
+        ----------
+        size : (int, int)
+            Width and height in pixels. Only the dimension along the track is
+            used: the width of a horizontal slider and the height of a
+            vertical one.
+        """
+        along = 0 if self.orientation == "horizontal" else 1
+        self._length = max(int(size[along]), 1)
+        track_size = (
+            (self._length, self._line_width)
+            if self.orientation == "horizontal"
+            else (self._line_width, self._length)
+        )
+        self.track.resize(track_size)
+        self._update_actors_position()
+
+    def _label_overhang(self):
+        """
+        Get how far the value label reaches above the slider.
+
+        Returns
+        -------
+        float
+            Height in pixels the label of a horizontal slider takes above its
+            handle, or 0 for a vertical slider or one without a label.
+        """
+        if self.orientation != "horizontal" or not self.text_template:
+            return 0.0
+        return self.handle.size[1] / 2 + self.text.size[1]
+
+    def _measure_layout(self, max_width):
+        """
+        Report the size of the slider, including its value label, to a layout.
+
+        Parameters
+        ----------
+        max_width : float or None
+            Width available to the slider, or None when unconstrained.
+
+        Returns
+        -------
+        (float, float)
+            Width and height of the slider and the label above it.
+        """
+        width, height = super()._measure_layout(max_width)
+        return width, height + self._label_overhang()
+
+    def _apply_layout(self, rect):
+        """
+        Place the slider below the room its value label takes in the layout.
+
+        Parameters
+        ----------
+        rect : LayoutRect
+            The computed position and size, including the label.
+        """
+        overhang = round(self._label_overhang())
+        track = LayoutRect(
+            rect.x, rect.y + overhang, rect.width, max(rect.height - overhang, 0)
+        )
+        super()._apply_layout(track)
 
     def _update_actors_position(self):
         """Update the position of the track and handle actors."""

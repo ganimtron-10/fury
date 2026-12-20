@@ -3949,3 +3949,51 @@ def test_combobox_children_add_up_to_its_size():
     origin = combobox.get_position()
     assert button.get_position()[0] - origin[0] == selection.size[0]
     assert menu.get_position()[1] - origin[1] == selection.size[1]
+
+
+def test_line_slider_label_is_part_of_its_layout_size():
+    """In a column the value label of a slider stays clear of the widget above."""
+    above = ui.Rectangle2D(size=(100, 20))
+    slider = ui.LineSlider2D(length=120)
+    column = ui.Column(above, slider, position=(10, 10))
+    column.update_layout()
+    above_bottom = above.get_position()[1] + above.size[1]
+    label_top = slider.text.get_position(Anchor.LEFT, Anchor.TOP)[1]
+    assert label_top >= above_bottom - 1
+    assert slider.track.get_position(Anchor.LEFT, Anchor.TOP)[1] > above_bottom
+    npt.assert_array_equal(slider.size, (120, 20))
+
+
+def test_line_slider_without_label_takes_no_extra_room():
+    """A slider with an empty template is as tall as its handle in a layout."""
+    above = ui.Rectangle2D(size=(100, 20))
+    slider = ui.LineSlider2D(length=120, text_template="")
+    column = ui.Column(above, slider, position=(10, 10))
+    column.update_layout()
+    assert slider.get_position(Anchor.LEFT, Anchor.TOP)[1] == 30
+    assert column.size[1] == 40
+
+
+def test_line_slider_grows_with_its_layout():
+    """A growing slider takes the width the layout gives it and keeps its value."""
+    slider = ui.LineSlider2D(length=100, initial_value=25, min_value=0, max_value=100)
+    row = ui.Row(slider, width=500, padding=10, position=(0, 0))
+    slider.set_layout(width=ui.grow())
+    row.update_layout()
+    npt.assert_array_equal(slider.size, (480, 20))
+    npt.assert_array_equal(slider.track.size, (480, 5))
+    left = slider.track.get_position(Anchor.LEFT, Anchor.CENTER)[0]
+    handle_x = slider.handle.get_position(Anchor.CENTER, Anchor.CENTER)[0]
+    npt.assert_allclose(handle_x - left, 0.25 * 480)
+    npt.assert_allclose(slider.value, 25)
+
+
+def test_line_slider_resize_changes_the_length_along_the_track():
+    """Horizontal sliders follow the width and vertical sliders the height."""
+    horizontal = ui.LineSlider2D(length=100)
+    horizontal.resize((300, 7))
+    npt.assert_array_equal(horizontal.size, (300, 20))
+    vertical = ui.LineSlider2D(length=100, orientation="vertical")
+    vertical.resize((7, 250))
+    npt.assert_array_equal(vertical.size, (20, 250))
+    npt.assert_array_equal(vertical.track.size, (5, 250))

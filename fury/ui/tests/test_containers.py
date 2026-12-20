@@ -1057,7 +1057,7 @@ def test_panel_border_insets_content():
 
 
 def test_non_resizable_widget_keeps_its_size_when_asked_to_grow():
-    slider = ui.LineSlider2D(length=100)
+    slider = ui.RingSlider2D()
     natural = tuple(slider.size)
     row = ui.Row(slider, width=500)
     slider.set_layout(width=ui.grow())
