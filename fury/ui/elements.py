@@ -678,7 +678,7 @@ class LineSlider2D(Slider2D):
         self.handle.on_left_mouse_button_dragged = self.handle_move_callback
         self.handle.on_left_mouse_button_released = self.handle_release_callback
 
-        self._children.extend([self.track, self.handle, self.text])
+        self._children.append(self.track)
 
     def _get_actors(self):
         """
@@ -918,6 +918,8 @@ class PlaybackPanel(UI):
         self.panel.background.on_left_mouse_button_pressed = self.left_button_pressed
         self.panel.background.on_left_mouse_button_dragged = self.left_button_dragged
 
+        self._children.extend([self.panel, self._progress_bar, self.time_text])
+
     def _update_actors_position(self):
         """Update internal actor positions."""
         pos = self.get_position(x_anchor=Anchor.LEFT, y_anchor=Anchor.TOP)
@@ -936,8 +938,6 @@ class PlaybackPanel(UI):
             x_anchor=Anchor.LEFT,
             y_anchor=Anchor.CENTER,
         )
-
-        self._children.extend([self.panel, self._progress_bar, self.time_text])
 
     def _get_actors(self):
         """
@@ -1403,12 +1403,10 @@ class TextBox2D(UI):
         Returns
         -------
         list
-            List of actors from all child UI components.
+            Empty list as this UI uses other UI elements as children
+            instead of direct actors.
         """
-        actors = []
-        for child in self._children:
-            actors.extend(child.actors)
-        return actors
+        return []
 
     def _get_size(self):
         """

@@ -2629,6 +2629,34 @@ def test_drawing_pencil_icon_follows_pointer_while_enabled():
     assert (render() == baseline).all()
 
 
+def test_drawing_pencil_icon_is_drawn_in_every_screen_of_a_layout(ui_context):
+    """The pencil follows the pointer in the top and bottom screen alike."""
+    show_m = ShowManager(
+        scene=[Scene(), Scene()],
+        screen_config=[2],
+        size=(200, 200),
+        window_type="offscreen",
+        pixel_ratio=1,
+    )
+
+    def render():
+        show_m.render()
+        show_m.window.draw()
+        return show_m.snapshot(fname=None)[..., :3].astype(int)
+
+    try:
+        baseline = render()
+        show_m.enable_drawing()
+        for pointer_y in (40, 160):
+            _pointer(show_m, "pointer_move", 150, pointer_y, pressed=False)
+            rows, cols = np.nonzero((render() != baseline).any(axis=-1))
+            assert rows.size > 0
+            assert 148 <= cols.min() and cols.max() <= 150 + 30
+            assert pointer_y - 30 <= rows.min() and rows.max() <= pointer_y + 2
+    finally:
+        show_m.close()
+
+
 def test_drawing_stroke_is_visible_over_scene_objects():
     """A stroke through the sphere is drawn over it, not hidden behind it."""
     show_m = _sphere_manager()
@@ -3021,3 +3049,168 @@ def test_record_animation_matches_the_live_view_brightness(tmp_path):
         camera_lights
     )
     show_m.close()
+
+
+def _snapshot_rgb(show_m):
+    """Render the manager and return the offscreen canvas as an RGB array."""
+    show_m.render()
+    show_m.window.draw()
+    return show_m.snapshot(fname=None)[..., :3].astype(int)
+
+
+def _ui_actor_ids(ui_obj):
+    """Return the id of every actor met when walking a UI hierarchy."""
+    ids = [id(a) for a in ui_obj.actors]
+    for child in ui_obj._children:
+        ids.extend(_ui_actor_ids(child))
+    return ids
+
+
+_COMPOSED_WIDGETS = [
+    "line_slider",
+    "range_slider",
+    "bordered_panel",
+    "tab_ui",
+    "text_button",
+    "text_box",
+    "playback_panel",
+    "checkbox",
+    "spin_box",
+]
+
+
+def _make_composed_widget(name):
+    """Build a widget that is composed of several sub-widgets."""
+    from fury import ui
+
+    builders = {
+        "line_slider": lambda: ui.LineSlider2D(),
+        "range_slider": lambda: ui.RangeSlider(),
+        "bordered_panel": lambda: ui.Panel2D(
+            (100, 100), has_border=True, border_width=3
+        ),
+        "tab_ui": lambda: ui.TabUI(size=(200, 200), tab_titles=["a", "b"]),
+        "text_button": lambda: ui.TextButton2D("x"),
+        "text_box": lambda: ui.TextBox2D(10, 1, text="x"),
+        "playback_panel": lambda: ui.PlaybackPanel(width=380),
+        "checkbox": lambda: ui.Checkbox(["a", "b"]),
+        "spin_box": lambda: ui.SpinBox(),
+    }
+    return builders[name]()
+
+
+@pytest.mark.parametrize("name", _COMPOSED_WIDGETS)
+def test_ui_widget_lists_each_actor_once_and_leaves_scene_clean(
+    name, ui_context, caplog
+):
+    """A widget exposes every actor once, so removing it raises no warning."""
+    widget = _make_composed_widget(name)
+    ids = _ui_actor_ids(widget)
+    assert len(ids) == len(set(ids))
+
+    scene = Scene()
+    scene.add(widget)
+    assert len(scene.ui_scene.children) == len(ids) + 1  # the UI camera
+
+    with caplog.at_level(logging.WARNING):
+        scene.remove(widget)
+    assert "not a child" not in caplog.text
+    assert list(scene.ui_scene.children) == [scene.ui_camera]
+
+
+def test_playback_panel_children_do_not_grow_when_moved(ui_context):
+    """Moving a playback panel must not register its sub-widgets again."""
+    from fury import ui
+
+    panel = ui.PlaybackPanel(position=(10, 100), width=380)
+    count = len(panel._children)
+    for step in range(5):
+        panel.set_position((10 + step, 100))
+    assert len(panel._children) == count
+
+
+def test_button_children_do_not_grow_when_actors_are_read(ui_context):
+    """Reading ``actors`` of a button leaves its children untouched."""
+    from fury import ui
+
+    for button in (ui.TextButton2D("x"), ui.Checkbox(["a"]).options["a"][0]):
+        count = len(button._children)
+        for _ in range(5):
+            assert button.actors == []
+        assert len(button._children) == count == 1
+
+
+def test_scene_add_twice_keeps_one_ui_element(ui_context):
+    """Adding the same widget twice leaves a single entry that one remove clears."""
+    rect = Rectangle2D(size=(10, 10))
+    scene = Scene()
+    scene.add(rect)
+    scene.add(rect)
+    assert scene.ui_elements == [rect]
+    scene.remove(rect)
+    assert scene.ui_elements == []
+
+
+def test_panel_add_and_remove_element_after_scene_add_is_rendered(ui_context):
+    """A child added to a panel already in a scene is drawn, and stops when removed."""
+    from fury import ui
+
+    panel = ui.Panel2D((100, 100), position=(50, 50), color=(0.5, 0.5, 0.5))
+    scene = Scene()
+    scene.add(panel)
+    show_m = ShowManager(
+        scene=scene, size=(200, 200), window_type="offscreen", pixel_ratio=1
+    )
+    try:
+        grey = _snapshot_rgb(show_m)[75, 75].tolist()
+
+        green = Rectangle2D(size=(30, 30), color=(0, 1, 0))
+        panel.add_element(green, (10, 10))
+        assert _snapshot_rgb(show_m)[75, 75].tolist() != grey
+        assert _snapshot_rgb(show_m)[75, 75, 1] > 200
+
+        panel.remove_element(green)
+        assert _snapshot_rgb(show_m)[75, 75].tolist() == grey
+        assert green.actor.parent is None
+
+        panel.add_element(green, (10, 10))
+        scene.remove(panel)
+        assert green.actor.parent is None
+        panel.remove_element(green)
+        assert green._ui_scene is None
+    finally:
+        show_m.close()
+
+
+def test_tab_ui_add_element_after_scene_add_is_added_to_the_scene(ui_context):
+    """An element put in a tab of a TabUI already in a scene joins that scene."""
+    from fury import ui
+
+    tabs = ui.TabUI(size=(200, 200), tab_titles=["a", "b"])
+    scene = Scene()
+    scene.add(tabs)
+    rect = Rectangle2D(size=(20, 20))
+    tabs.add_element(0, rect, (10, 10))
+    assert rect.actor.parent is scene.ui_scene
+    tabs.remove_element(0, rect)
+    assert rect.actor.parent is None
+
+
+def test_ui_in_every_screen_of_a_multi_screen_layout_is_visible(ui_context):
+    """UI of a screen not touching the canvas bottom is drawn inside that screen."""
+    top, bottom = Scene(), Scene()
+    top.add(Rectangle2D(size=(50, 50), position=(100, 20), color=(1, 0, 0)))
+    bottom.add(Rectangle2D(size=(50, 50), position=(200, 300), color=(0, 1, 0)))
+    show_m = ShowManager(
+        scene=[top, bottom],
+        screen_config=[2],
+        size=(400, 400),
+        window_type="offscreen",
+        pixel_ratio=1,
+    )
+    try:
+        image = _snapshot_rgb(show_m)
+        assert image[45, 125].tolist() == [255, 0, 0]
+        assert image[325, 225].tolist() == [0, 255, 0]
+    finally:
+        show_m.close()

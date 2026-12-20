@@ -61,7 +61,7 @@ from fury.motion import Animation, CameraAnimation, Timeline
 from fury.optpkg import optional_package
 from fury.ui import UI, Icon2D, Loader2D, UIContext
 from fury.ui.context import UIContextState
-from fury.ui.helpers import Anchor
+from fury.ui.helpers import Anchor, add_ui_to_scene, remove_ui_from_scene
 
 cv2, have_cv2, _ = optional_package(
     "cv2",
@@ -280,6 +280,8 @@ class Scene(GfxGroup):
         self.main_scene.add(*self.lights)
         self.main_scene.add(*self._cameras)
 
+        for ui_obj in self.ui_elements:
+            remove_ui_from_scene(self.ui_scene, ui_obj)
         self.ui_elements.clear()
         self.ui_scene.clear()
         self.ui_scene.add(self.ui_camera)
@@ -295,6 +297,8 @@ class Scene(GfxGroup):
         """
         for obj in objects:
             if isinstance(obj, UI):
+                if obj in self.ui_elements:
+                    continue
                 self.ui_elements.append(obj)
                 add_ui_to_scene(self.ui_scene, obj)
             elif isinstance(obj, GfxScene):  # type: ignore [misc]
@@ -415,47 +419,6 @@ class Screen:
             The desired position and size (x, y, w, h) for the viewport.
         """
         self.viewport.rect = value
-
-
-def add_ui_to_scene(ui_scene, ui_obj):
-    """
-    Recursively traverse and add UI hierarchy to the UI scene.
-
-    Parameters
-    ----------
-    ui_scene : GfxScene
-        Scene dedicated to UI elements.
-    ui_obj : UI
-        UI element to add into scene.
-    """
-    if ui_obj.actors:
-        ui_scene.add(*ui_obj.actors)
-
-    for child in ui_obj._children:
-        add_ui_to_scene(ui_scene, child)
-
-
-def remove_ui_from_scene(ui_scene, ui_obj):
-    """
-    Recursively traverse and remove UI hierarchy from the UI scene.
-
-    Parameters
-    ----------
-    ui_scene : GfxScene
-        Scene dedicated to UI elements.
-    ui_obj : UI
-        UI element to be removed from the scene.
-    """
-    if ui_obj.actors:
-        ui_scene.remove(*ui_obj.actors)
-
-    ui_obj.reset_interaction_state()
-    if UIContext.active_ui is ui_obj:
-        ui_obj.on_blur(None)
-        UIContext.active_ui = None
-
-    for child in ui_obj._children:
-        remove_ui_from_scene(ui_scene, child)
 
 
 def _save_snapshot_array(arr, fname):
@@ -741,6 +704,15 @@ def render_screens(renderer, screens, *, stats=None, is_dirty=False, overlay=Non
                 is_dirty or hasattr(ui_element, "dynamic_bbox")
             ):
                 ui_element.update_layout()
+
+        # UI coordinates are canvas-relative, but the UI camera only covers this
+        # screen's viewport. Shift it so a widget lands inside its own screen.
+        x, y, _, height = screen.viewport.rect
+        scene_root.ui_camera.local.position = (
+            x,
+            UIContext.canvas_size[1] - y - height,
+            0,
+        )
 
         screen.viewport.render(scene_root.main_scene, screen.camera, flush=False)
         screen.viewport.render(scene_root.ui_scene, scene_root.ui_camera, flush=False)
@@ -2487,18 +2459,12 @@ class ShowManager:
         """
         visible = screen is not None and not UIContext.hot_ui
         if visible:
-            x, y, _, height = screen.viewport.rect
             if self._pencil_scene is not screen.scene:
                 if self._pencil_scene is not None:
                     self._pencil_scene.remove(self._pencil)
                 screen.scene.add(self._pencil)
                 self._pencil_scene = screen.scene
-            # UI coordinates are canvas-relative while the overlay camera covers
-            # only this screen's viewport.
-            self._pencil.set_position(
-                (event.x - x, UIContext.canvas_size[1] - height + event.y - y),
-                y_anchor=Anchor.BOTTOM,
-            )
+            self._pencil.set_position((event.x, event.y), y_anchor=Anchor.BOTTOM)
         if visible != self._pencil.actor.visible:
             self._pencil.set_visibility(visible)
             _set_pointer_hidden(self.window, visible)
