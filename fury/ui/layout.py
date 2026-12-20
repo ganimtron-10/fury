@@ -639,6 +639,7 @@ class LayoutNode:
         self.children.remove(child)
         child.parent = None
         self.mark_dirty()
+        child.mark_dirty()
 
     def mark_dirty(self):
         """Flag the tree containing this node as needing a new layout."""

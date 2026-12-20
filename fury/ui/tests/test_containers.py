@@ -4,6 +4,7 @@ from os.path import join as pjoin
 
 import numpy as np
 import numpy.testing as npt
+import pytest
 
 from fury import ui, window
 from fury.data import DATA_DIR
@@ -1116,16 +1117,107 @@ def test_layout_inside_a_widget_is_solved_by_the_render_loop():
     show_m.close()
 
 
+class _RecordingBlock(ui.Rectangle2D):
+    """A rectangle that records every layout rectangle it is given."""
+
+    def __init__(self, size=(40, 20)):
+        self.applied = []
+        super().__init__(size=size)
+
+    def _apply_layout(self, rect):
+        self.applied.append(rect)
+        super()._apply_layout(rect)
+
+
+class _CrossLinked(ui.LayoutBox):
+    """A box that queues its partner's layout each time it is solved."""
+
+    def __init__(self):
+        self.partner = None
+        self.solves = 0
+        super().__init__()
+
+    def update_layout(self):
+        self.solves += 1
+        super().update_layout()
+        if self.partner is not None:
+            ui.UIContext.request_layout(self.partner)
+
+
+def _offscreen(*elements, size=(800, 600)):
+    """Open an offscreen window showing the elements."""
+    scene = window.Scene()
+    scene.add(*elements)
+    return scene, window.ShowManager(scene=scene, size=size, window_type="offscreen")
+
+
 def test_clean_frames_do_no_layout_work():
     """After a layout has been solved a frame must not solve it again."""
-    row = ui.Row(_block(), padding=3)
-    scene = window.Scene()
-    scene.add(row)
-    show_m = window.ShowManager(scene=scene, size=(200, 200), window_type="offscreen")
+    block = _RecordingBlock()
+    row = ui.Row(block, padding=3)
+    scene, show_m = _offscreen(row)
     show_m._draw_function()
-    solved = []
-    row._layout_node.apply = lambda rect: solved.append(rect)
+    assert block.applied
+    block.applied.clear()
     show_m._draw_function()
-    assert solved == []
+    assert block.applied == []
     assert len(ui.UIContext._dirty_layouts) == 0
     show_m.close()
+
+
+def test_detached_layout_is_solved_by_the_render_loop():
+    child = _block()
+    inner = ui.Row(child, width=ui.grow())
+    child.set_layout(width=ui.grow())
+    outer = ui.Row(inner, width=300)
+    scene, show_m = _offscreen(outer)
+    show_m._draw_function()
+    assert child.size[0] == 300
+
+    outer.remove(inner)
+    scene.add(inner)
+    show_m._draw_function()
+    assert child.size[0] == 800
+    show_m.close()
+
+
+def test_flush_layouts_returns_when_layouts_keep_queueing_each_other():
+    first, second = _CrossLinked(), _CrossLinked()
+    first.partner, second.partner = second, first
+    ui.UIContext.request_layout(first)
+    ui.UIContext.flush_layouts()
+    solves = first.solves + second.solves
+    assert solves >= ui.UIContext.max_layout_passes
+
+    ui.UIContext.flush_layouts()
+    assert first.solves + second.solves > solves
+
+    first.partner = second.partner = ui.LayoutBox()
+    ui.UIContext.flush_layouts()
+
+
+def test_flush_layouts_warns_when_layouts_are_left_queued(caplog):
+    first, second = _CrossLinked(), _CrossLinked()
+    first.partner, second.partner = second, first
+    ui.UIContext.request_layout(first)
+    ui.UIContext.flush_layouts()
+    assert caplog.text.count("still queued") == 1
+    ui.UIContext.flush_layouts()
+    assert caplog.text.count("still queued") == 1
+    first.partner = second.partner = ui.LayoutBox()
+    ui.UIContext.flush_layouts()
+
+
+def test_layout_error_does_not_lose_the_other_queued_layouts():
+    stray = _block()
+    broken = ui.Row(_block())
+    broken.add(_block(), position=ui.Position.FLOATING, float_to=stray._layout_node)
+    healthy = []
+    for _ in range(40):
+        block = _block()
+        healthy.append((ui.Row(block, padding=5, position=(20, 30)), block))
+    with pytest.raises(ValueError):
+        ui.UIContext.flush_layouts()
+    for _row, block in healthy:
+        npt.assert_array_equal(block.get_position(), (25, 35))
+    ui.UIContext.flush_layouts()
