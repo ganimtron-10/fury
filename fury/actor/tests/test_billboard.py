@@ -469,3 +469,35 @@ def test_billboard_ellipsoid_invalid_color_axis_indices(indices):
     """
     with pytest.raises(ValueError, match="color_axis_indices"):
         _BillboardEllipsoid([[0, 0, 0], [1, 0, 0]], color_axis_indices=indices)
+
+
+@pytest.mark.parametrize("factory", [actor.billboard, actor.sphere])
+def test_billboard_bounding_box_ignores_nan_centers(factory):
+    """A NaN center does not poison the bounds of the remaining glyphs."""
+    centers = np.array([[np.nan, 0, 0], [1.0, 0, 0], [3.0, 2.0, 0]])
+    glyphs = factory(centers, colors=(1, 1, 1))
+    aabb = glyphs.get_bounding_box()
+    assert np.isfinite(aabb).all()
+    assert aabb[0][0] < 1.0
+    assert aabb[1][0] > 3.0
+
+
+def test_sphere_scene_with_nan_center_still_renders():
+    """The camera frames the finite spheres and they are drawn."""
+    centers = np.array([[np.nan, 0, 0], [0, 0, 0]])
+    glyphs = actor.sphere(centers, colors=(1, 1, 1), radii=1.0)
+    scene = window.Scene()
+    scene.add(glyphs)
+    show_m = window.ShowManager(
+        scene=scene, size=(100, 100), window_type="offscreen", pixel_ratio=1
+    )
+    try:
+        for _ in range(3):
+            show_m.render()
+            show_m.window.draw()
+        image = np.asarray(show_m.snapshot())
+        camera_position = np.asarray(show_m.screens[0].camera.local.position)
+    finally:
+        show_m.close()
+    assert np.isfinite(camera_position).all()
+    assert (image[..., :3].max(axis=-1) > 5).sum() > 100
