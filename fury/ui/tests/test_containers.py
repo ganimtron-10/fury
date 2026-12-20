@@ -480,6 +480,156 @@ def test_tab_ui_initialization_and_selection():
     npt.assert_equal(collapses, [True])
 
 
+def _pointer_events(show_manager, kinds_and_points, target_point):
+    """Dispatch pointer events to what is drawn at a point of the canvas."""
+    target = show_manager.renderer.get_pick_info(target_point)["world_object"]
+    for kind, point in kinds_and_points:
+        show_manager.renderer.dispatch_event(
+            window.PointerEvent(
+                type=kind, x=point[0], y=point[1], target=target, button=1
+            )
+        )
+    return target
+
+
+def _tab_ui_scene(*elements):
+    """Return an offscreen ShowManager showing the given UI elements."""
+    scene = window.Scene(background=(0, 0, 0))
+    show_manager = window.ShowManager(
+        scene=scene, size=(400, 600), window_type="offscreen", pixel_ratio=1
+    )
+    scene.add(*elements)
+    show_manager.render()
+    show_manager.window.draw()
+    return show_manager
+
+
+def test_tab_ui_dragging_the_active_header_keeps_the_tab_open(ui_context):
+    """Dragging a draggable TabUI by its header moves it without toggling the tab."""
+    tab_ui = ui.TabUI(
+        position=(50, 50),
+        size=(300, 300),
+        tab_titles=["a", "b"],
+        draggable=True,
+        startup_tab_id=0,
+    )
+    show_manager = _tab_ui_scene(tab_ui)
+    header = tuple(tab_ui.tabs[0].panel.get_position() + (50, 5))
+    end = (header[0] + 50, header[1] + 50)
+
+    _pointer_events(
+        show_manager,
+        [
+            (window.EventType.POINTER_ENTER, header),
+            (window.EventType.POINTER_DOWN, header),
+            (window.EventType.POINTER_DRAG, end),
+            (window.EventType.POINTER_UP, end),
+        ],
+        header,
+    )
+
+    npt.assert_array_equal(tab_ui.get_position(), (100, 100))
+    npt.assert_equal(tab_ui.active_tab_idx, 0)
+    assert tab_ui._is_content_visible(tab_ui.tabs[0])
+
+
+def test_tab_ui_clicking_a_draggable_header_selects_the_tab(ui_context):
+    """A click without movement on the header of a draggable TabUI selects it."""
+    tab_ui = ui.TabUI(
+        position=(50, 50),
+        size=(300, 300),
+        tab_titles=["a", "b"],
+        draggable=True,
+        startup_tab_id=0,
+    )
+    show_manager = _tab_ui_scene(tab_ui)
+    header = tuple(tab_ui.tabs[1].panel.get_position() + (50, 5))
+
+    _pointer_events(
+        show_manager,
+        [
+            (window.EventType.POINTER_ENTER, header),
+            (window.EventType.POINTER_DOWN, header),
+            (window.EventType.POINTER_UP, header),
+        ],
+        header,
+    )
+
+    npt.assert_equal(tab_ui.active_tab_idx, 1)
+    assert tab_ui._is_content_visible(tab_ui.tabs[1])
+    npt.assert_array_equal(tab_ui.get_position(), (50, 50))
+
+
+def test_tab_ui_release_on_a_header_without_a_press_selects_nothing(ui_context):
+    """Releasing the pointer over a header after pressing elsewhere is not a click."""
+    tab_ui = ui.TabUI(
+        position=(50, 50),
+        size=(300, 300),
+        tab_titles=["a", "b"],
+        draggable=True,
+        startup_tab_id=0,
+    )
+    show_manager = _tab_ui_scene(tab_ui)
+    header = tuple(tab_ui.tabs[1].panel.get_position() + (50, 5))
+
+    _pointer_events(show_manager, [(window.EventType.POINTER_UP, header)], header)
+
+    npt.assert_equal(tab_ui.active_tab_idx, 0)
+
+
+def test_tab_ui_dragging_away_and_back_is_still_a_drag(ui_context):
+    """Returning to the press point during a drag does not turn it into a click."""
+    tab_ui = ui.TabUI(
+        position=(50, 50),
+        size=(300, 300),
+        tab_titles=["a", "b"],
+        draggable=True,
+        startup_tab_id=0,
+    )
+    show_manager = _tab_ui_scene(tab_ui)
+    header = tuple(tab_ui.tabs[1].panel.get_position() + (50, 5))
+    away = (header[0] + 40, header[1] + 40)
+
+    _pointer_events(
+        show_manager,
+        [
+            (window.EventType.POINTER_ENTER, header),
+            (window.EventType.POINTER_DOWN, header),
+            (window.EventType.POINTER_DRAG, away),
+            (window.EventType.POINTER_DRAG, header),
+            (window.EventType.POINTER_UP, header),
+        ],
+        header,
+    )
+
+    npt.assert_equal(tab_ui.active_tab_idx, 0)
+
+
+def test_collapsed_tab_ui_does_not_cover_elements_added_after_it(ui_context):
+    """The invisible panel of a collapsed TabUI neither draws over nor picks."""
+    tab_ui = ui.TabUI(position=(50, 50), size=(300, 300), tab_titles=["a", "b"])
+    npt.assert_equal(tab_ui.collapsed, True)
+    box = ui.Rectangle2D(size=(60, 60), position=(150, 200), color=(0, 1, 0))
+    clicks = []
+    box.on_left_mouse_button_clicked = lambda event: clicks.append(event)
+    show_manager = _tab_ui_scene(tab_ui, box)
+    center = (180, 230)
+
+    image = show_manager.snapshot()
+    npt.assert_array_equal(image[center[1], center[0], :3], (0, 255, 0))
+    _pointer_events(
+        show_manager,
+        [
+            (window.EventType.POINTER_ENTER, center),
+            (window.EventType.POINTER_DOWN, center),
+            (window.EventType.POINTER_UP, center),
+        ],
+        center,
+    )
+
+    npt.assert_equal(len(clicks), 1)
+
+
 def test_tab_ui_layout_and_invalid_index():
     """Test TabUI layout and invalid index checks."""
     tab_ui_top = ui.TabUI(

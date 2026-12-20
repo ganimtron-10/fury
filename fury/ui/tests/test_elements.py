@@ -2814,6 +2814,19 @@ def test_ui_combobox2d_visual(recording=False):
     )
 
 
+def test_ui_listbox2d_hide_then_show_keeps_unused_slots_hidden(ui_context):
+    """Showing a list box again leaves empty slots and the scroll bar hidden."""
+    listbox = ui.ListBox2D(values=["a", "b"], size=(100, 300), position=(50, 50))
+
+    listbox.set_visibility(False)
+    listbox.set_visibility(True)
+
+    assert all(slot.background.actor.visible for slot in listbox.slots[:2])
+    assert not any(slot.background.actor.visible for slot in listbox.slots[2:])
+    assert not any(slot.textblock.actor.visible for slot in listbox.slots[2:])
+    assert not listbox.scroll_bar.actor.visible
+
+
 def test_ui_listbox2d_visual(recording=False):
     listbox = ui.ListBox2D(
         values=[
