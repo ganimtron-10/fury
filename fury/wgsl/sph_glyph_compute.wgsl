@@ -77,6 +77,9 @@ fn update_normals(first_normal_id: i32, center: vec3<i32>) {
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     let voxel_id = flatten_from_3d(vec3<i32>(global_id), vec3<i32>{{ workgroup_size }});
+    if (voxel_id >= DATA_SHAPE.x * DATA_SHAPE.y * DATA_SHAPE.z) {
+        return;
+    }
 
     let center = flatten_to_3d(voxel_id, DATA_SHAPE);
     let first_vertex_id = voxel_id * VERTICES_PER_GLYPH;
@@ -116,6 +119,10 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         s_scaled_vertice[current_vertex] = scaled_vertice.x;
         s_scaled_vertice[current_vertex + 1] = scaled_vertice.y;
         s_scaled_vertice[current_vertex + 2] = scaled_vertice.z;
+
+        s_normals[current_vertex] = 0.0;
+        s_normals[current_vertex + 1] = 0.0;
+        s_normals[current_vertex + 2] = 0.0;
 
     }
 
