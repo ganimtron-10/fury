@@ -173,6 +173,54 @@ def repeat_primitive_function(
     )
 
 
+def _rotations_from_x_axis(directions):
+    """
+    Build the rotation matrices that turn the x axis into each direction.
+
+    Parameters
+    ----------
+    directions : ndarray, shape (N, 3)
+        Direction vectors. A zero vector keeps the identity orientation, and
+        non-finite directions give non-finite vertices.
+
+    Returns
+    -------
+    ndarray, shape (N, 3, 3) or None
+        One rotation matrix per direction, or None when every direction already
+        points along the positive x axis, so no rotation is needed.
+    """
+    directions = np.asarray(directions, dtype=np.float64)
+    norms = np.linalg.norm(directions, axis=1)
+    nonzero = norms != 0
+    unit = np.zeros_like(directions)
+    unit[nonzero] = directions[nonzero] / norms[nonzero, None]
+
+    if np.all(unit[:, 0] == 1.0) or not nonzero.any():
+        return None
+
+    cosine = unit[:, 0]
+    cross = np.stack([np.zeros(len(unit)), -unit[:, 2], unit[:, 1]], axis=1)
+    skew = np.zeros((len(unit), 3, 3))
+    skew[:, 0, 1] = -cross[:, 2]
+    skew[:, 0, 2] = cross[:, 1]
+    skew[:, 1, 0] = cross[:, 2]
+    skew[:, 1, 2] = -cross[:, 0]
+    skew[:, 2, 0] = -cross[:, 1]
+    skew[:, 2, 1] = cross[:, 0]
+
+    opposite = nonzero & (cosine == -1.0)
+    gain = np.zeros(len(unit))
+    gain[nonzero & ~opposite] = 1.0 / (1.0 + cosine[nonzero & ~opposite])
+    rotations = (
+        np.eye(3)[None]
+        + skew
+        + np.einsum("nij,njk->nik", skew, skew) * gain[:, None, None]
+    )
+    rotations[~nonzero] = np.eye(3)
+    rotations[opposite] = -np.eye(3)
+    return rotations
+
+
 @warn_on_args_to_kwargs()
 def repeat_primitive(
     vertices,
@@ -294,34 +342,14 @@ def repeat_primitive(
 
     # update orientations
     directions = normalize_input(directions, arr_name="directions")
-    for pts, dirs in enumerate(directions):
-        # Normal vector of the object.
-        dir_abs = np.linalg.norm(dirs)
-        if dir_abs:
-            normal = np.array([1.0, 0.0, 0.0])
-            dirs = dirs / dir_abs
-            v = np.cross(normal, dirs)
-            c = np.dot(normal, dirs)
-
-            v1, v2, v3 = v
-
-            Vmat = np.array([[0, -v3, v2], [v3, 0, -v1], [-v2, v1, 0]])
-
-            if c == -1.0:
-                rotation_matrix = -np.eye(3, dtype=np.float64)
-            else:
-                h = 1 / (1 + c)
-                rotation_matrix = (
-                    np.eye(3, dtype=np.float64) + Vmat + (Vmat.dot(Vmat) * h)
-                )
-
-        else:
-            rotation_matrix = np.identity(3)
-
-        big_vertices[pts * unit_verts_size : (pts + 1) * unit_verts_size] = np.dot(
-            rotation_matrix[:3, :3],
-            big_vertices[pts * unit_verts_size : (pts + 1) * unit_verts_size].T,
-        ).T
+    if directions.size:
+        rotations = _rotations_from_x_axis(directions)
+        if rotations is not None:
+            unit_vertices = big_vertices.reshape(centers.shape[0], unit_verts_size, 3)
+            rotations = rotations.astype(big_vertices.dtype)
+            big_vertices[...] = np.einsum(
+                "nij,nmj->nmi", rotations, unit_vertices
+            ).reshape(big_vertices.shape)
 
     # apply centers position
     big_centers = np.repeat(centers, unit_verts_size, axis=0)
