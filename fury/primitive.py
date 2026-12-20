@@ -85,6 +85,35 @@ def _normalize_geom_param(param, n_centers, *, param_name="parameter"):
     )
 
 
+def _normalize_centers(centers):
+    """
+    Convert primitive centers to a non-empty float32 array of shape (N, 3).
+
+    Parameters
+    ----------
+    centers : array_like, shape (N, 3) or (3,)
+        Positions of the primitives.
+
+    Returns
+    -------
+    ndarray, shape (N, 3), dtype float32
+        The centers, with a single position promoted to one row.
+
+    Raises
+    ------
+    ValueError
+        If the centers are not 3D positions or there are none.
+    """
+    centers = np.atleast_2d(np.asarray(centers, dtype=np.float32))
+    if centers.ndim != 2 or centers.shape[1] != 3:
+        if centers.size == 0:
+            raise ValueError("centers must contain at least one position.")
+        raise ValueError(f"centers must have shape (N, 3); got {centers.shape}.")
+    if len(centers) == 0:
+        raise ValueError("centers must contain at least one position.")
+    return centers
+
+
 @warn_on_args_to_kwargs()
 def repeat_primitive_function(
     func, centers, *, func_args=None, directions=(1, 0, 0), colors=(1, 0, 0), scales=1
@@ -108,7 +137,7 @@ def repeat_primitive_function(
     colors : ndarray, shape (N, 3) or (N, 4) or tuple (3,) or tuple (4,), optional
         RGB or RGBA (for opacity) colors for the primitives.
         R, G, B and A should be in the range [0, 1].
-    scales : ndarray, shape (N,) or (N, 3) or float or int, optional
+    scales : ndarray, shape (N,) or (N, 3) or tuple (3,) or float or int, optional
         Scaling factors for the primitives.
 
     Returns
@@ -173,8 +202,11 @@ def repeat_primitive(
     colors : ndarray, shape (N, 3) or (N, 4) or tuple (3,) or tuple (4,), optional
         RGB or RGBA (for opacity) colors for the primitives.
         R, G, B and A should be in the range [0, 1].
-    scales : ndarray, shape (N,) or (N, 3) or float or int, optional
-        Scaling factors for the primitives.
+    scales : ndarray, shape (N,) or (N, 3) or tuple (3,) or float or int, optional
+        Scaling factors for the primitives. A tuple or list of three values is
+        always one scale per axis, applied to every primitive, even when there
+        are three centers. Pass an ndarray of shape ``(N,)`` for one uniform
+        scale per primitive.
     have_tiled_verts : bool, optional
         Option to control if vertices need to be duplicated or not.
 
@@ -198,12 +230,19 @@ def repeat_primitive(
     unit_triangles_size = faces.shape[0]
 
     # scale them
-    if not isinstance(scales, np.ndarray):
-        scales = np.array(scales)
+    is_axis_triplet = isinstance(scales, (tuple, list)) and np.ndim(scales) == 1
+    scales = np.asarray(scales)
     if scales.ndim == 1:
-        if scales.size == centers.shape[0]:
+        if scales.size == centers.shape[0] and not (
+            is_axis_triplet and scales.size == 3
+        ):
             scales = np.repeat(scales, unit_verts_size, axis=0)
             scales = scales.reshape((big_vertices.shape[0], 1))
+        elif scales.size not in (1, 3):
+            raise ValueError(
+                f"scales must be a scalar, a (3,) tuple, have one entry per center "
+                f"({centers.shape[0]}) or shape (N, 3); got {scales.size} values."
+            )
     elif scales.ndim == 2:
         scales = np.repeat(scales, unit_verts_size, axis=0)
     big_vertices *= scales

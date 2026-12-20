@@ -417,15 +417,17 @@ def actor_from_primitive(
         Vertices of the primitive.
     faces : ndarray
         Faces of the primitive.
-    centers : ndarray, shape (N, 3)
-        Primitive positions.
+    centers : array_like, shape (N, 3) or (3,)
+        Primitive positions. At least one position is required.
     colors : ndarray, shape (N, 3) or (N, 4) or tuple (3,) or tuple (4,), optional
         RGB or RGBA colors. Accepts values in [0, 255] (int), [0, 1] (float),
         or hex strings (e.g. "#FF0000"). Values above 1.0 are treated as
         [0, 255] and normalized internally.
-    scales : ndarray, shape (N, 3) or tuple (3,) or float, optional
-        The size of the primitive in each dimension. If a single value is provided,
-        the same size will be used for all primitives.
+    scales : ndarray, shape (N,) or (N, 3) or tuple (3,) or float, optional
+        The size of the primitive in each dimension. A tuple of three values is
+        applied per axis to every primitive, an ndarray of shape ``(N,)`` gives
+        one uniform scale per primitive. If a single value is provided, the same
+        size will be used for all primitives.
     directions : ndarray, shape (N, 3) or tuple (3,), optional
         The orientation vector of the primitive.
     opacity : float, optional
@@ -461,6 +463,8 @@ def actor_from_primitive(
         A mesh actor containing the generated primitive, with the specified
         material and properties.
     """
+    centers = fp._normalize_centers(centers)
+
     if repeat_primitive:
         colors = normalize_colors(colors, n_points=len(centers))
     else:
@@ -927,6 +931,7 @@ def arrow(
     >>> show_manager.start()
     """
 
+    centers = fp._normalize_centers(centers)
     n_centers = len(centers)
     height_arr = fp._normalize_geom_param(height, n_centers, param_name="height")
     tip_length_arr = fp._normalize_geom_param(

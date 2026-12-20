@@ -139,15 +139,9 @@ def sphere(
 
     colors = normalize_colors(colors)
 
-    radii_arr = np.asarray(radii, dtype=np.float32)
-    if radii_arr.ndim == 0:
-        radii_arr = np.full((count,), float(radii_arr), dtype=np.float32)
-    else:
-        radii_arr = radii_arr.reshape(-1).astype(np.float32)
-        if radii_arr.size == 1 and count > 1:
-            radii_arr = np.full((count,), radii_arr.item(), dtype=np.float32)
-        elif radii_arr.size != count:
-            radii_arr = np.full((count,), radii_arr.flat[0], dtype=np.float32)
+    radii_arr = fp._normalize_geom_param(radii, count, param_name="radii").astype(
+        np.float32
+    )
 
     if impostor and (material in PBR_MATERIALS or material_params):
         logging.warning(
@@ -306,8 +300,6 @@ def ellipsoid(
 
     orientation_matrices = np.asarray(orientation_matrices)
     lengths = np.asarray(lengths)
-    colors = normalize_colors(colors)
-
     if centers.ndim == 1:
         centers = centers.reshape(1, 3)
     if centers.ndim != 2 or centers.shape[1] != 3:
@@ -324,8 +316,7 @@ def ellipsoid(
         lengths = np.tile(lengths.reshape(1, -1), (centers.shape[0], 1))
     if lengths.shape != centers.shape:
         raise ValueError("Lengths must match centers shape")
-    if colors.size == 3 or colors.size == 4:
-        colors = np.tile(colors.reshape(1, -1), (centers.shape[0], 1))
+    colors = normalize_colors(colors, n_points=centers.shape[0])
 
     base_verts, base_faces = fp.prim_sphere(phi=phi, theta=theta)
 
@@ -334,11 +325,6 @@ def ellipsoid(
 
     if base_verts.ndim != 2 or base_verts.shape[1] != 3:
         raise ValueError(f"base_verts has unexpected shape {base_verts.shape}")
-
-    if isinstance(colors, (list, tuple)):
-        colors = np.asarray(colors)
-        if colors.ndim == 1:
-            colors = np.tile(colors, (centers.shape[0], 1))
 
     n_ellipsoids = centers.shape[0]
     n_verts = base_verts.shape[0]
@@ -454,6 +440,7 @@ def cylinder(
     >>> show_manager = window.ShowManager(scene=scene, size=(600, 600))
     >>> show_manager.start()
     """
+    centers = fp._normalize_centers(centers)
     n_centers = len(centers)
     radii_arr = fp._normalize_geom_param(radii, n_centers, param_name="radii")
     height_arr = fp._normalize_geom_param(height, n_centers, param_name="height")
@@ -586,6 +573,7 @@ def cone(
     >>> show_manager = window.ShowManager(scene=scene, size=(600, 600))
     >>> show_manager.start()
     """
+    centers = fp._normalize_centers(centers)
     n_centers = len(centers)
     radii_arr = fp._normalize_geom_param(radii, n_centers, param_name="radii")
     height_arr = fp._normalize_geom_param(height, n_centers, param_name="height")
