@@ -99,6 +99,7 @@ class UI(metaclass=abc.ABCMeta):
         """Init scene."""
         self._position = np.array([0, 0])
         self._children = []
+        self._ui_scene = None
         self._anchors = [x_anchor, y_anchor]
         self.z_order = z_order
         self._hover_needs_sync = False
@@ -1877,6 +1878,8 @@ class Button2D(UI):
         self.toggled = False
 
         super().__init__(position=position)
+        if isinstance(self.child, UI) and self.child not in self._children:
+            self._children.append(self.child)
 
         self.is_hovered = False
         self.is_pressed = False
@@ -2124,11 +2127,8 @@ class Button2D(UI):
         list
             List containing the child actor(s).
         """
-        if self.child:
-            if not isinstance(self.child, UI):
-                return [self.child]
-            else:
-                self._children.append(self.child)
+        if self.child and not isinstance(self.child, UI):
+            return [self.child]
         return []
 
 
