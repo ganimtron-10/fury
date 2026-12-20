@@ -1,453 +1,265 @@
 """
-====================================
-Jungle Ecosystem Survival Simulation
-====================================
+===================================================
+Jungle Ecosystem: A Survival Simulation in FURY
+===================================================
 
-An interactive 3D jungle ecosystem survival simulation containing Lions, Elephants,
-and Deers navigating land, lakes, rivers, and vegetation patches.
-Features survival states (thirst, hunger, aging, mating, hunting, and death),
-a WASD free fly camera, and diagnostic control interfaces.
+In this tutorial we build a living jungle. Lions hunt deer, elephants defend
+the herd, and every animal gets thirsty, hungry, older and, when it is fed and
+safe, finds a mate. We tune the world with FURY sliders while it runs and fly a
+camera over it, or dive into the life of a single animal and back out to a
+bird's-eye view.
+
+Controls: drag to look around, ``WASD`` to fly, the arrow keys to turn,
+``Q``/``E`` to rise and sink, the mouse wheel to zoom, a click on an animal (or a
+species button) to follow it, and the *BIRD'S EYE* button to return to the
+overview.
 
 The animals are the elephant, lion and deer from Kenney's Cube Pets pack
 (CC0, https://kenney.nl/assets). ``polyxios`` downloads them from the
 ``polyxios-data`` catalog on first use and reuses the cached copies after that.
 """
 
+from collections import namedtuple
+from itertools import count
 import os
 from time import perf_counter
+from types import SimpleNamespace
 
 import numpy as np
 import polyxios as px
+
 from fury import actor, ui, window
-from fury.lib import AmbientLight
+from fury.lib import AmbientLight, linalg
 from fury.window import EventType
 
-# Simulation dimensions and constants
-JUNGLE_SIZE = 600.0
-LAKE_RADIUS = 55.0
-LAKE_CENTER = np.array([0.0, 0.0, 0.0])
+###############################################################################
+# Step 1: Describe the species
+# ----------------------------
+# Everything that differs between the animals lives in one table. The
+# simulation only ever looks a value up by species name, so adding an animal
+# means adding a row here and a model to load below.
 
-# Species characteristics
-MAX_HEALTH = {"lion": 150.0, "elephant": 500.0, "deer": 100.0}
-MAX_AGE = {"lion": 90.0, "elephant": 140.0, "deer": 75.0}
-BASE_SPEED = {"lion": 7.0, "elephant": 3.5, "deer": 10.0}
-RUN_SPEED = {"lion": 15.5, "elephant": 8.5, "deer": 14.0}
+Species = namedtuple(
+    "Species",
+    "count limit scale health max_age speed run_speed hunger_rate thirst_rate "
+    "cohesion alignment separation young",
+)
+SPECIES = {
+    "lion": Species(
+        12, 25, 3.0, 150.0, 90.0, 7.0, 15.5, 0.5, 1.0, 1.0, 0.8, 1.2, "Cub"
+    ),
+    "elephant": Species(
+        10, 25, 5.5, 500.0, 140.0, 3.5, 8.5, 0.45, 0.55, 2.2, 0.2, 1.8, "Calf"
+    ),
+    "deer": Species(
+        55, 100, 2.6, 100.0, 75.0, 10.0, 14.0, 0.9, 1.1, 1.8, 1.2, 1.5, "Fawn"
+    ),
+}
+
+MAP_SIZE = 600.0
+MAP_RADIUS = 290.0
+LAKE_RADIUS = 55.0
+VEGETATION_PATCHES = np.array(
+    [
+        [-150.0, 0.0, -150.0],
+        [160.0, 0.0, 160.0],
+        [-180.0, 0.0, 120.0],
+        [180.0, 0.0, -150.0],
+        [0.0, 0.0, -220.0],
+    ]
+)
+
 MIN_SPEED = 2.0
-HUNGER_RATE = {"lion": 0.5, "elephant": 0.45, "deer": 0.9}
-THIRST_RATE = {"lion": 1.0, "elephant": 0.55, "deer": 1.1}
 NEED_START = {"food": 40.0, "water": 45.0}
 NEED_MET = 10.0
 NEED_URGENT = 85.0
 STARVATION_DAMAGE = 1.5
+MAX_POPULATION = 150
 LION_FLEE_RANGE = 40.0
 LION_HUNT_FLEE_RANGE = 15.0
-DEER_FLEE_RANGE = 32.0
 LION_FINISH_RANGE = 15.0
+DEER_FLEE_RANGE = 32.0
 NURSING_RANGE = 15.0
 ELEPHANT_CHARGE_RANGE = 12.0
 ELEPHANT_DAMAGE = 12.0
-MAX_POPULATION = 150
-SPECIES_LIMIT = {"lion": 25, "elephant": 25, "deer": 100}
-# Simulated time per real second; matches the original 0.16 per tick at 60 FPS
+
+# Simulated seconds per real second, and the largest step the animals may take
+# at once. Bigger steps would let them jump past each other.
 SIM_TIME_SCALE = 10.0
 MAX_SIM_STEP = 0.17
 MAX_SIM_STEPS_PER_FRAME = 12
 
-# Kenney Cube Pets models (feet at y=0, facing +Z)
-ANIMAL_MODELS = {
-    "lion": "animal-lion.obj",
-    "elephant": "animal-elephant.obj",
-    "deer": "animal-deer.obj",
-}
-ANIMAL_SCALE = {"lion": 3.0, "elephant": 5.5, "deer": 2.6}
-ANIMAL_HEIGHT = {"lion": 1.75, "elephant": 1.43, "deer": 1.99}
+###############################################################################
+# Step 2: Load the animal models
+# ------------------------------
+# ``px.fetch`` returns the cached path of a Kenney model, downloading it and its
+# ``colormap.png`` texture on first use. ``px.read`` splits the mesh along its
+# texture seams so every vertex carries one texture coordinate, which is what
+# ``actor.surface`` expects. OBJ texture coordinates start at the bottom of the
+# image and textures at the top, so we flip them.
+#
+# One template mesh is built per species. Every animal of that species shares
+# its geometry and material, so a hundred deer cost one texture upload.
 
 
-def model_path(filename):
-    """
-    Return the local path of a Kenney model, downloading it on first use.
-
-    Parameters
-    ----------
-    filename : str
-        Model file name as named in its Kenney pack, such as ``"animal-lion.obj"``.
-
-    Returns
-    -------
-    str
-        Path of the cached OBJ file.
-    """
-    return px.fetch(f"kenney-{filename}")
-
-
-def texture_path(model_file_path):
-    """
-    Return the local path of the texture a Kenney model uses.
-
-    Parameters
-    ----------
-    model_file_path : str
-        Path of the cached OBJ file.
-
-    Returns
-    -------
-    str
-        Path of the model's ``colormap.png``.
-    """
-    folder = os.path.splitext(os.path.basename(model_file_path))[0]
-    return os.path.join(os.path.dirname(model_file_path), folder, "colormap.png")
+def load_animal(species):
+    """Build the template mesh of a species."""
+    path = px.fetch(f"kenney-animal-{species}.obj")
+    poly = px.read(path, split_seams=True)
+    texcoords = poly.vertex_attrs["texcoords"].astype(np.float32)
+    texcoords[:, 1] = 1.0 - texcoords[:, 1]
+    template = actor.surface(
+        poly.vertices,
+        poly.faces,
+        texture=os.path.join(os.path.splitext(path)[0], "colormap.png"),
+        texture_coords=texcoords,
+    )
+    template.material.pick_write = True
+    return template, poly.vertices[:, 1].max()
 
 
-# Grouping / Flocking coefficients per species
-GROUP_COEFFS = {
-    "lion": {"cohesion": 1.0, "alignment": 0.8, "separation": 1.2},
-    "elephant": {"cohesion": 2.2, "alignment": 0.2, "separation": 1.8},
-    "deer": {"cohesion": 1.8, "alignment": 1.2, "separation": 1.5},
-}
+TEMPLATES = {species: load_animal(species) for species in SPECIES}
 
-# Vegetation patch centers
-veg_patches = [
-    np.array([-150.0, 0.0, -150.0]),
-    np.array([160.0, 0.0, 160.0]),
-    np.array([-180.0, 0.0, 120.0]),
-    np.array([180.0, 0.0, -150.0]),
-    np.array([0.0, 0.0, -220.0]),
-]
-VEG_PATCH_CENTERS = np.array(veg_patches, dtype=np.float64)
+###############################################################################
+# Step 3: Build the terrain
+# -------------------------
+# The ground is a height map of rolling hills that flattens into a lake in the
+# middle. ``get_terrain_height`` is also how animals and the camera stay on top
+# of the hills later on.
 
 
-# Global simulation state
-state = {
-    "selected_animal": None,
-    "screen_size": None,
-    "layout_due": [],
-    "last_tick": None,
-    "clock": 0.0,
-    "next_label_update": 0.0,
-    "cam_pos": np.array([0.0, 170.0, 240.0]),
-    "animals": [],
-    "next_animal_id": 0,
-    # Camera states
-    "keys": set(),
-    "cam_yaw": 0.0,
-    "cam_pitch": -np.radians(45.0),
-    "is_dragging_cam": False,
-    "last_mouse": None,
-    # Simulation factors and rates
-    "sim_speed": 1.0,
-    "cohesion_mult": 1.0,
-    "separation_mult": 1.0,
-    # Global multipliers
-    "global_speed_factor": 1.0,
-    "global_hunger_factor": 1.0,
-    "global_thirst_factor": 1.0,
-    "global_age_factor": 1.0,
-    "global_mating_factor": 1.0,
-    "global_hunting_factor": 1.0,
-    # Species factors
-    "lion_speed_factor": 1.0,
-    "lion_hunger_factor": 1.0,
-    "lion_thirst_factor": 1.0,
-    "lion_age_factor": 1.0,
-    "lion_mating_factor": 1.0,
-    "lion_hunting_factor": 1.0,
-    "elephant_speed_factor": 1.0,
-    "elephant_hunger_factor": 1.0,
-    "elephant_thirst_factor": 1.0,
-    "elephant_age_factor": 1.0,
-    "elephant_mating_factor": 1.0,
-    "elephant_hunting_factor": 1.0,
-    "deer_speed_factor": 1.0,
-    "deer_hunger_factor": 1.0,
-    "deer_thirst_factor": 1.0,
-    "deer_age_factor": 1.0,
-    "deer_mating_factor": 1.0,
-    "deer_hunting_factor": 1.0,
-}
-
-# Setup Scene
-scene = window.Scene()
-scene.background = (0.62, 0.82, 0.95)
-
-
-# Height map generator for rolling hills and valleys terrain
 def get_terrain_height(x, z):
-    """
-    Compute terrain elevation at ``(x, z)``, flattened near the central lake.
-
-    Parameters
-    ----------
-    x : float or ndarray
-        X coordinate(s).
-    z : float or ndarray
-        Z coordinate(s).
-
-    Returns
-    -------
-    float or ndarray
-        Terrain height at the given coordinate(s).
-    """
-    # Base height function (sine/cosine waves)
-    y = 12.0 * np.sin(x / 45.0) * np.cos(z / 45.0) + 6.0 * np.cos(x / 90.0)
-
-    # Flatten lake
-    d_lake = np.sqrt(x**2 + z**2)
-    lake_factor = np.clip((d_lake - LAKE_RADIUS) / 25.0, 0.0, 1.0)
-
-    # Bank crossing water level exactly at the shoreline, for a clean round edge
-    bank = np.clip((d_lake - LAKE_RADIUS) / 8.0, -1.0, 1.0) * 1.5
-    return y * lake_factor + bank
+    """Compute terrain elevation at ``(x, z)``, flattened near the central lake."""
+    hills = 12.0 * np.sin(x / 45.0) * np.cos(z / 45.0) + 6.0 * np.cos(x / 90.0)
+    lake_distance = np.hypot(x, z)
+    flatten = np.clip((lake_distance - LAKE_RADIUS) / 25.0, 0.0, 1.0)
+    # The bank crosses the water level exactly at the shoreline
+    bank = np.clip((lake_distance - LAKE_RADIUS) / 8.0, -1.0, 1.0) * 1.5
+    return hills * flatten + bank
 
 
-# Procedural Terrain Generation
-def generate_terrain(grid_size=120, size=600.0):
-    """
-    Build the terrain mesh vertices, triangle faces, and vertex colors.
-
-    Parameters
-    ----------
-    grid_size : int, optional
-        Number of grid cells along each axis.
-    size : float, optional
-        Total width and depth of the terrain.
-
-    Returns
-    -------
-    tuple of ndarray
-        Vertices, triangle indices, and RGBA vertex colors.
-    """
-    N = grid_size + 1
-    axis = np.linspace(-size / 2, size / 2, N)
+def generate_terrain(*, grid_size=120):
+    """Build the terrain mesh vertices, triangle faces, and vertex colors."""
+    n = grid_size + 1
+    axis = np.linspace(-MAP_SIZE / 2, MAP_SIZE / 2, n)
     xs, zs = np.meshgrid(axis, axis, indexing="ij")
     ys = get_terrain_height(xs, zs)
     vertices = np.column_stack([xs.ravel(), ys.ravel(), zs.ravel()]).astype(np.float32)
 
-    # Color mapping by elevation, blending to sand around the lake
-    h_norm = np.clip((ys.ravel() + 15.0) / 30.0, 0.0, 1.0)[:, None]
-    grass = np.array([0.05, 0.20, 0.05]) + np.array([0.13, 0.14, 0.03]) * h_norm
+    height = np.clip((ys.ravel() + 15.0) / 30.0, 0.0, 1.0)[:, None]
+    grass = np.array([0.05, 0.20, 0.05]) + np.array([0.13, 0.14, 0.03]) * height
     shore = (
-        1.0
-        - np.clip((np.hypot(xs, zs).ravel() - LAKE_RADIUS) / 10.0, 0.0, 1.0)[:, None]
+        1.0 - np.clip((np.hypot(xs, zs).ravel() - LAKE_RADIUS) / 10.0, 0, 1)[:, None]
     )
     rgb = grass * (1.0 - shore) + np.array([0.62, 0.52, 0.32]) * shore
     colors = np.column_stack([rgb, np.ones(len(rgb))]).astype(np.float32)
 
-    r, c = np.meshgrid(np.arange(N - 1), np.arange(N - 1), indexing="ij")
-    idx0 = (r * N + c).ravel()
-    idx1 = ((r + 1) * N + c).ravel()
-    idx2 = (r * N + c + 1).ravel()
-    idx3 = ((r + 1) * N + c + 1).ravel()
+    row, col = np.meshgrid(np.arange(n - 1), np.arange(n - 1), indexing="ij")
+    top_left = (row * n + col).ravel()
+    bottom_left = ((row + 1) * n + col).ravel()
+    top_right = (row * n + col + 1).ravel()
+    bottom_right = ((row + 1) * n + col + 1).ravel()
     faces = np.concatenate(
-        [np.column_stack([idx0, idx1, idx2]), np.column_stack([idx1, idx3, idx2])]
+        [
+            np.column_stack([top_left, bottom_left, top_right]),
+            np.column_stack([bottom_left, bottom_right, top_right]),
+        ]
     ).astype(np.int32)
     return vertices, faces, colors
 
 
-# Generate Ground surface
-verts, faces, cols = generate_terrain()
-ground = actor.surface(verts, faces=faces, colors=cols)
-scene.add(ground)
+scene = window.Scene()
+scene.background = (0.62, 0.82, 0.95)
+scene.add(AmbientLight(color=(0.55, 0.6, 0.55), intensity=1.8))
 
-# Lake surface
+vertices, faces, colors = generate_terrain()
+ground = actor.surface(vertices, faces=faces, colors=colors)
 lake = actor.cylinder(
-    centers=np.array([[LAKE_CENTER[0], 0.02, LAKE_CENTER[2]]]),
+    centers=np.array([[0.0, 0.02, 0.0]]),
     directions=np.array([[0.0, 1.0, 0.0]]),
     colors=(0.10, 0.45, 0.70),
     height=0.08,
     radii=LAKE_RADIUS,
     sectors=128,
 )
-scene.add(lake)
+scene.add(ground, lake)
 
+###############################################################################
+# Step 4: Plant the vegetation
+# ----------------------------
+# Five patches of bushes are the grazers' food. All their cones are one batched
+# actor, so the scene draws them in a single call.
 
-# Vegetation patches, batched into one actor
-bush_centers, bush_heights = [], []
-for vp in veg_patches:
-    for _ in range(12):
-        wx = vp[0] + np.random.uniform(-15.0, 15.0)
-        wz = vp[2] + np.random.uniform(-15.0, 15.0)
-        sh = np.random.uniform(4.0, 8.0)
-        bush_centers.append([wx, get_terrain_height(wx, wz) + sh * 0.4, wz])
-        bush_heights.append(sh)
-
-bush_heights = np.array(bush_heights)
-bushes = actor.cone(
-    centers=np.array(bush_centers),
-    directions=np.array([[0.0, 1.0, 0.0]] * len(bush_centers)),
-    colors=(0.10, 0.42, 0.14),
-    height=bush_heights,
-    radii=bush_heights * 0.4,
+bush_xz = np.repeat(VEGETATION_PATCHES[:, [0, 2]], 12, axis=0)
+bush_xz = bush_xz + np.random.uniform(-15.0, 15.0, bush_xz.shape)
+bush_heights = np.random.uniform(4.0, 8.0, len(bush_xz))
+bush_centers = np.column_stack(
+    [
+        bush_xz[:, 0],
+        get_terrain_height(bush_xz[:, 0], bush_xz[:, 1]) + bush_heights * 0.4,
+        bush_xz[:, 1],
+    ]
 )
-scene.add(bushes)
+scene.add(
+    actor.cone(
+        centers=bush_centers,
+        directions=np.tile([0.0, 1.0, 0.0], (len(bush_centers), 1)),
+        colors=(0.10, 0.42, 0.14),
+        height=bush_heights,
+        radii=bush_heights * 0.4,
+    )
+)
 
-# Lights
-ambient = AmbientLight(color=(0.55, 0.6, 0.55), intensity=1.8)
-scene.add(ambient)
+###############################################################################
+# Step 5: Keep the simulation state in one place
+# ----------------------------------------------
+# The sliders we build later write into ``state["factors"]``, one row of
+# multipliers for the whole jungle (``"global"``) and one per species. The
+# simulation multiplies the two, so ``factor("hunger", "deer")`` is the global
+# hunger slider times the deer hunger slider.
 
+FACTORS = ("speed", "hunger", "thirst", "age", "mating", "hunting")
 
-# Quaternion helpers
-def axis_angle_to_quat(axis, angle_deg):
-    """
-    Convert an axis and angle in degrees to a quaternion ``[x, y, z, w]``.
-
-    Parameters
-    ----------
-    axis : ndarray
-        Unit rotation axis.
-    angle_deg : float
-        Rotation angle in degrees.
-
-    Returns
-    -------
-    ndarray
-        Unit quaternion.
-    """
-    angle_rad = np.radians(angle_deg)
-    s = np.sin(angle_rad / 2.0)
-    c = np.cos(angle_rad / 2.0)
-    return np.array([axis[0] * s, axis[1] * s, axis[2] * s, c])
-
-
-def quat_mult(q1, q2):
-    """
-    Multiply two ``[x, y, z, w]`` quaternions and normalize the result.
-
-    Parameters
-    ----------
-    q1 : ndarray
-        First quaternion.
-    q2 : ndarray
-        Second quaternion.
-
-    Returns
-    -------
-    ndarray
-        Normalized product quaternion.
-    """
-    x1, y1, z1, w1 = q1
-    x2, y2, z2, w2 = q2
-    w = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
-    x = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
-    y = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
-    z = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
-    q = np.array([x, y, z, w])
-    return q / np.linalg.norm(q)
+state = {
+    "animals": [],
+    "selected_animal": None,
+    "factors": {scope: dict.fromkeys(FACTORS, 1.0) for scope in ("global", *SPECIES)},
+    "rates": {"cohesion": 1.0, "separation": 1.0, "speed": 1.0},
+    "clock": 0.0,
+    "last_tick": None,
+    "next_label_update": 0.0,
+    "screen_size": None,
+    "layout_due": [],
+    "keys": set(),
+    "drag_from": None,
+    "yaw": 0.0,
+    "pitch": 0.0,
+    "cam_pos": np.zeros(3),
+    "zoom": 0.0,
+    "chase_distance": 25.0,
+    "homing": False,
+}
+animal_ids = count()
 
 
-def rotate_vector(quat, vec):
-    """
-    Rotate a 3D vector by a unit quaternion.
-
-    Parameters
-    ----------
-    quat : ndarray
-        Quaternion ``[x, y, z, w]``.
-    vec : ndarray
-        3D vector to rotate.
-
-    Returns
-    -------
-    ndarray
-        Rotated 3D vector.
-    """
-    q_vec = quat[:3]
-    q_w = quat[3]
-    uv = np.cross(q_vec, vec)
-    uv_cross = np.cross(q_vec, uv)
-    return vec + 2.0 * (q_w * uv + uv_cross)
+def factor(name, species):
+    """Return the slider multiplier that applies to a species."""
+    return state["factors"]["global"][name] * state["factors"][species][name]
 
 
-def disable_depth_testing(world_object):
-    """
-    Recursively disable depth testing and writing on a UI subtree.
-
-    Parameters
-    ----------
-    world_object : WorldObject
-        Root object whose materials and children should be updated.
-    """
-    if hasattr(world_object, "material") and world_object.material is not None:
-        world_object.material.depth_test = False
-        world_object.material.depth_write = False
-    if hasattr(world_object, "children"):
-        for child in world_object.children:
-            disable_depth_testing(child)
+def unit(vector):
+    """Scale a vector to unit length without dividing by zero."""
+    return vector / (np.linalg.norm(vector) + 1e-5)
 
 
-def load_obj(path):
-    """
-    Read a triangulated, flat-shaded mesh and its UVs from a Kenney OBJ file.
+###############################################################################
+# Step 6: Spawn the animals
+# -------------------------
+# Each animal is a plain dictionary next to its mesh. The mesh remembers the
+# animal's id in ``animal_id``, which is how a click on the 3D view finds it.
 
-    Parameters
-    ----------
-    path : str
-        Path of the OBJ file.
-
-    Returns
-    -------
-    tuple of ndarray
-        Vertices (N, 3), triangle indices (M, 3) and UV coordinates (N, 2).
-    """
-    verts, uvs, faces, uv_indices = [], [], [], []
-    with open(path) as f:
-        for line in f:
-            parts = line.split()
-            if not parts:
-                continue
-            if parts[0] == "v":
-                verts.append([float(p) for p in parts[1:4]])
-            elif parts[0] == "vt":
-                uvs.append([float(p) for p in parts[1:3]])
-            elif parts[0] == "f":
-                ids = [p.split("/") for p in parts[1:]]
-                for i in range(1, len(ids) - 1):
-                    tri = (ids[0], ids[i], ids[i + 1])
-                    faces.append([int(p[0]) - 1 for p in tri])
-                    uv_indices.append([int(p[1]) - 1 for p in tri])
-
-    verts = np.array(verts, dtype=np.float32)
-    uvs = np.array(uvs, dtype=np.float32)
-    # OBJ UVs start at the bottom of the image, textures at the top
-    uvs[:, 1] = 1.0 - uvs[:, 1]
-
-    flat_verts = verts[np.array(faces).ravel()]
-    flat_uvs = uvs[np.array(uv_indices).ravel()]
-    flat_faces = np.arange(len(flat_verts)).reshape(-1, 3)
-    return flat_verts, flat_faces, flat_uvs
-
-
-_animal_templates = {}
-
-
-def create_animal_actor(species):
-    """
-    Create a mesh for a species, sharing geometry and texture per species.
-
-    Parameters
-    ----------
-    species : str
-        One of "lion", "elephant" or "deer".
-
-    Returns
-    -------
-    Mesh
-        The animal actor.
-    """
-    if species not in _animal_templates:
-        path = model_path(ANIMAL_MODELS[species])
-        texture = texture_path(path)
-        v, f, uv = load_obj(path)
-        template = actor.surface(v, f, texture=texture, texture_coords=uv)
-        template.material.pick_write = True
-        _animal_templates[species] = (template.geometry, template.material)
-
-    geometry, material = _animal_templates[species]
-    return actor.create_mesh(geometry, material)
-
-
-# Gold marker that hovers over the selected animal
 selection_marker = actor.cone(
-    centers=np.array([[0.0, 0.0, 0.0]]),
+    centers=np.zeros((1, 3)),
     directions=np.array([[0.0, -1.0, 0.0]]),
     colors=(1.0, 0.8, 0.1),
     height=3.0,
@@ -457,41 +269,39 @@ selection_marker.visible = False
 scene.add(selection_marker)
 
 
-# Animal Spawn Helper
-def spawn_animal(species, position, is_child=False):
+def spawn_animal(species, position, *, is_child=False):
     """
     Add an animal to the scene and the simulation.
 
     Parameters
     ----------
     species : str
-        One of "lion", "elephant" or "deer".
+        Species name.
     position : ndarray
-        Ground position; its height is replaced by the terrain height.
+        Ground position.
     is_child : bool, optional
-        Whether the animal is born young and still growing.
-
-    Returns
-    -------
-    dict
-        The new animal's simulation record.
+        Whether the animal is born young.
     """
+    template, _ = TEMPLATES[species]
+    mesh = actor.create_mesh(template.geometry, template.material)
+    scale = SPECIES[species].scale * (0.4 if is_child else 1.0)
+    mesh.local.scale = (scale, scale, scale)
     position[1] = get_terrain_height(position[0], position[2])
+    mesh.local.position = position
+    scene.add(mesh)
 
-    art = create_animal_actor(species)
-    base_scale = ANIMAL_SCALE[species]
-    art.local.scale = [base_scale, base_scale, base_scale]
-    art.local.position = position
-    scene.add(art)
-
+    velocity = np.random.randn(3).astype(np.float32)
+    velocity[1] = 0.0
+    velocity = unit(velocity) * SPECIES[species].speed
     animal = {
-        "id": state["next_animal_id"],
+        "id": next(animal_ids),
         "species": species,
         "pos": np.array(position, dtype=np.float32),
-        "vel": np.random.randn(3).astype(np.float32),
-        "actor": art,
-        "age": np.random.uniform(16.0, 45.0) if not is_child else 0.0,
-        "health": MAX_HEALTH[species],
+        "vel": velocity,
+        "heading": unit(velocity),
+        "actor": mesh,
+        "age": 0.0 if is_child else np.random.uniform(16.0, 45.0),
+        "health": SPECIES[species].health,
         "hunger": np.random.uniform(10.0, 30.0),
         "thirst": np.random.uniform(10.0, 30.0),
         "is_child": is_child,
@@ -500,780 +310,26 @@ def spawn_animal(species, position, is_child=False):
         "hunt_target_id": None,
         "goal": None,
     }
-    animal["vel"][1] = 0.0
-    speed = BASE_SPEED[species]
-    animal["vel"] = (animal["vel"] / (np.linalg.norm(animal["vel"]) + 1e-5)) * speed
-
-    animal["heading"] = animal["vel"] / (np.linalg.norm(animal["vel"]) + 1e-5)
-
-    if is_child:
-        child_scale = base_scale * 0.4
-        art.local.scale = [child_scale, child_scale, child_scale]
-
-    art.agent_idx = animal["id"]
+    mesh.animal_id = animal["id"]
     state["animals"].append(animal)
-    state["next_animal_id"] += 1
     return animal
 
 
-# Initial Population Spawning
-for _ in range(55):
-    rx = np.random.uniform(-250.0, 250.0)
-    rz = np.random.uniform(-250.0, 250.0)
-    spawn_animal("deer", np.array([rx, 0.0, rz]))
-
-for _ in range(12):
-    rx = np.random.uniform(-250.0, 250.0)
-    rz = np.random.uniform(-250.0, 250.0)
-    spawn_animal("lion", np.array([rx, 0.0, rz]))
-
-for _ in range(10):
-    rx = np.random.uniform(-250.0, 250.0)
-    rz = np.random.uniform(-250.0, 250.0)
-    spawn_animal("elephant", np.array([rx, 0.0, rz]))
-
-
-# UI Redesign - Info Panel (Height expanded to 280 to hold two-column status)
-info_panel = ui.Panel2D(
-    size=(320, 280), color=(0.06, 0.09, 0.06), has_border=True, border_width=2
-)
-info_panel.set_position((15, 15))
-
-lbl_title = ui.TextBlock2D(
-    text="JUNGLE ECOSYSTEM",
-    position=(20, 15),
-    font_size=16,
-    color=(0.9, 0.75, 0.2),
-    bold=True,
-    dynamic_bbox=True,
-)
-info_panel.add_element(lbl_title, (20, 15))
-
-lbl_legend = ui.TextBlock2D(
-    text="Lions: 0 | Elephants: 0 | Deers: 0",
-    position=(20, 42),
-    font_size=13,
-    color=(0.85, 0.85, 0.85),
-    dynamic_bbox=True,
-)
-info_panel.add_element(lbl_legend, (20, 42))
-
-# Snug fit Animal focus buttons placed inside Info panel below legend
-btn_states_lion = {
-    "hover": {"text": "LION", "color": (0.3, 0.4, 0.3)},
-    "pressed": {"text": "LION", "color": (0.1, 0.2, 0.1)},
-    "default": {"text": "LION", "color": (0.15, 0.25, 0.15)},
-}
-btn_lion = ui.TextButton2D(
-    label="LION",
-    size=(80, 26),
-    position=(20, 68),
-    font_size=14,
-    states=btn_states_lion,
-)
-
-btn_states_ele = {
-    "hover": {"text": "ELEPHANT", "color": (0.3, 0.4, 0.3)},
-    "pressed": {"text": "ELEPHANT", "color": (0.1, 0.2, 0.1)},
-    "default": {"text": "ELEPHANT", "color": (0.15, 0.25, 0.15)},
-}
-btn_ele = ui.TextButton2D(
-    label="ELEPHANT",
-    size=(90, 26),
-    position=(110, 68),
-    font_size=14,
-    states=btn_states_ele,
-)
-
-btn_states_deer = {
-    "hover": {"text": "DEER", "color": (0.3, 0.4, 0.3)},
-    "pressed": {"text": "DEER", "color": (0.1, 0.2, 0.1)},
-    "default": {"text": "DEER", "color": (0.15, 0.25, 0.15)},
-}
-btn_deer = ui.TextButton2D(
-    label="DEER",
-    size=(80, 26),
-    position=(210, 68),
-    font_size=14,
-    states=btn_states_deer,
-)
-
-
-def select_closest_animal_by_species(species):
-    """
-    Select the animal of ``species`` closest to the current camera position.
-
-    Parameters
-    ----------
-    species : str
-        Species name (``"lion"``, ``"elephant"``, or ``"deer"``).
-    """
-    candidates = [a for a in state["animals"] if a["species"] == species]
-    if len(candidates) > 0:
-        target = min(
-            candidates, key=lambda a: np.linalg.norm(a["pos"] - state["cam_pos"])
-        )
-        state["selected_animal"] = target["id"]
-        print(f"Selected Species Snapping focus to animal ID #{target['id']}")
-
-
-btn_lion.on_clicked = lambda event: select_closest_animal_by_species("lion")
-btn_ele.on_clicked = lambda event: select_closest_animal_by_species("elephant")
-btn_deer.on_clicked = lambda event: select_closest_animal_by_species("deer")
-
-info_panel.add_element(btn_lion, (20, 68))
-info_panel.add_element(btn_ele, (110, 68))
-info_panel.add_element(btn_deer, (210, 68))
-
-lbl_card_title = ui.TextBlock2D(
-    text="SELECTED ANIMAL STATUS",
-    position=(20, 108),
-    font_size=13,
-    color=(0.95, 0.8, 0.2),
-    bold=True,
-    dynamic_bbox=True,
-)
-info_panel.add_element(lbl_card_title, (20, 108))
-
-# Two columns TextBlock2D info
-lbl_animal_info_left = ui.TextBlock2D(
-    text="Click an animal\nto monitor.",
-    position=(20, 132),
-    font_size=14,
-    color=(0.85, 0.85, 0.85),
-    dynamic_bbox=True,
-)
-info_panel.add_element(lbl_animal_info_left, (20, 132))
-
-lbl_animal_info_right = ui.TextBlock2D(
-    text="",
-    position=(165, 132),
-    font_size=14,
-    color=(0.85, 0.85, 0.85),
-    dynamic_bbox=True,
-)
-info_panel.add_element(lbl_animal_info_right, (165, 132))
-
-scene.add(info_panel)
-
-
-# Controls Panel - Now a TabUI container separating factors
-control_panel = ui.TabUI(
-    position=(15, 235),
-    size=(340, 700),
-    tab_titles=["Global", "Lion", "Elephant", "Deer"],
-    startup_tab_id=0,
-    font_size=16,
-    active_color=(0.2, 0.5, 0.8),
-    inactive_color=(0.3, 0.3, 0.3),
-)
-
-# ----------------- TAB 0: GLOBAL FACTORS -----------------
-lbl_g_title = ui.TextBlock2D(
-    text="GLOBAL TUNING FACTORS",
-    position=(20, 15),
-    font_size=15,
-    color=(0.95, 0.8, 0.2),
-    bold=True,
-    dynamic_bbox=True,
-)
-control_panel.add_element(0, lbl_g_title, (20, 15))
-
-start_y = 70
-y_step = 45
-current_y = start_y
-
-slider_g_speed = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=0.0,
-    max_value=3.0,
-    length=180,
-    text_template="Speed Factor: {value:.1f}x",
-)
-control_panel.add_element(0, slider_g_speed, (20, current_y))
-current_y += y_step
-
-slider_g_hunger = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=0.0,
-    max_value=3.0,
-    length=180,
-    text_template="Hunger Factor: {value:.1f}x",
-)
-control_panel.add_element(0, slider_g_hunger, (20, current_y))
-current_y += y_step
-
-slider_g_thirst = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=0.0,
-    max_value=3.0,
-    length=180,
-    text_template="Thirst Factor: {value:.1f}x",
-)
-control_panel.add_element(0, slider_g_thirst, (20, current_y))
-current_y += y_step
-
-slider_g_age = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=0.0,
-    max_value=3.0,
-    length=180,
-    text_template="Age Factor: {value:.1f}x",
-)
-control_panel.add_element(0, slider_g_age, (20, current_y))
-current_y += y_step
-
-slider_g_mating = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=0.0,
-    max_value=3.0,
-    length=180,
-    text_template="Mating Factor: {value:.1f}x",
-)
-control_panel.add_element(0, slider_g_mating, (20, current_y))
-current_y += y_step
-
-slider_g_hunting = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=0.0,
-    max_value=3.0,
-    length=180,
-    text_template="Hunting Factor: {value:.1f}x",
-)
-control_panel.add_element(0, slider_g_hunting, (20, current_y))
-current_y += y_step
-
-lbl_g_sim = ui.TextBlock2D(
-    text="SIMULATION RATE CONTROLS",
-    position=(20, current_y),
-    font_size=15,
-    color=(0.95, 0.8, 0.2),
-    bold=True,
-    dynamic_bbox=True,
-)
-control_panel.add_element(0, lbl_g_sim, (20, current_y))
-current_y += 70
-
-slider_global_coh = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=0.0,
-    max_value=3.0,
-    length=180,
-    text_template="Cohesion Mult: {value:.1f}",
-)
-control_panel.add_element(0, slider_global_coh, (20, current_y))
-current_y += y_step
-
-slider_global_sep = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=0.0,
-    max_value=3.0,
-    length=180,
-    text_template="Separation Mult: {value:.1f}",
-)
-control_panel.add_element(0, slider_global_sep, (20, current_y))
-current_y += y_step
-
-slider_global_speed = ui.LineSlider2D(
-    position=(20, current_y),
-    initial_value=1.0,
-    min_value=1.0,
-    max_value=10.0,
-    length=180,
-    text_template="Sim Speed: {value:.1f}x",
-)
-control_panel.add_element(0, slider_global_speed, (20, current_y))
-current_y += y_step
-
-# Reset button
-btn_states_reset = {
-    "hover": {"text": "RESET ALL FACTORS", "color": (0.5, 0.2, 0.2)},
-    "pressed": {"text": "RESETTING...", "color": (0.3, 0.1, 0.1)},
-    "default": {"text": "RESET ALL FACTORS", "color": (0.4, 0.15, 0.15)},
-}
-btn_reset = ui.TextButton2D(
-    label="RESET ALL FACTORS",
-    size=(250, 25),
-    position=(20, current_y),
-    font_size=14,
-    states=btn_states_reset,
-)
-control_panel.add_element(0, btn_reset, (20, current_y))
-
-
-# Global callbacks
-def on_g_speed(slider):
-    """
-    Update the global speed multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["global_speed_factor"] = slider.value
-
-
-def on_g_hunger(slider):
-    """
-    Update the global hunger multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["global_hunger_factor"] = slider.value
-
-
-def on_g_thirst(slider):
-    """
-    Update the global thirst multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["global_thirst_factor"] = slider.value
-
-
-def on_g_age(slider):
-    """
-    Update the global aging multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["global_age_factor"] = slider.value
-
-
-def on_g_mating(slider):
-    """
-    Update the global mating multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["global_mating_factor"] = slider.value
-
-
-def on_g_hunting(slider):
-    """
-    Update the global hunting multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["global_hunting_factor"] = slider.value
-
-
-def on_global_coh_change(slider):
-    """
-    Update the flocking cohesion multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["cohesion_mult"] = slider.value
-
-
-def on_global_sep_change(slider):
-    """
-    Update the flocking separation multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["separation_mult"] = slider.value
-
-
-def on_global_speed_change(slider):
-    """
-    Update the overall simulation speed multiplier from the UI slider.
-
-    Parameters
-    ----------
-    slider : LineSlider2D
-        Slider widget carrying the new value.
-    """
-    state["sim_speed"] = slider.value
-
-
-slider_g_speed.on_change = on_g_speed
-slider_g_hunger.on_change = on_g_hunger
-slider_g_thirst.on_change = on_g_thirst
-slider_g_age.on_change = on_g_age
-slider_g_mating.on_change = on_g_mating
-slider_g_hunting.on_change = on_g_hunting
-slider_global_coh.on_change = on_global_coh_change
-slider_global_sep.on_change = on_global_sep_change
-slider_global_speed.on_change = on_global_speed_change
-
-# Keep references to species specific sliders so we can reset their values
-species_sliders = []
-
-
-# Helper to populate species specific factor sliders
-def build_species_tab(tab_idx, species_name):
-    """
-    Populate a species tab in ``control_panel`` with factor sliders.
-
-    Parameters
-    ----------
-    tab_idx : int
-        Index of the tab in ``control_panel``.
-    species_name : str
-        Species identifier (``"lion"``, ``"elephant"``, or ``"deer"``).
-    """
-    lbl_title = ui.TextBlock2D(
-        text=f"{species_name.upper()} FACTOR ADJUSTERS",
-        position=(20, 15),
-        font_size=15,
-        color=(0.95, 0.8, 0.2),
-        bold=True,
-        dynamic_bbox=True,
-    )
-    control_panel.add_element(tab_idx, lbl_title, (20, 15))
-
-    start_y = 70
-    y_step = 45
-    current_y = start_y
-
-    s_speed = ui.LineSlider2D(
-        position=(20, current_y),
-        initial_value=1.0,
-        min_value=0.0,
-        max_value=3.0,
-        length=180,
-        text_template="Speed Factor: {value:.1f}x",
-    )
-    control_panel.add_element(tab_idx, s_speed, (20, current_y))
-    current_y += y_step
-
-    s_hunger = ui.LineSlider2D(
-        position=(20, current_y),
-        initial_value=1.0,
-        min_value=0.0,
-        max_value=3.0,
-        length=180,
-        text_template="Hunger Factor: {value:.1f}x",
-    )
-    control_panel.add_element(tab_idx, s_hunger, (20, current_y))
-    current_y += y_step
-
-    s_thirst = ui.LineSlider2D(
-        position=(20, current_y),
-        initial_value=1.0,
-        min_value=0.0,
-        max_value=3.0,
-        length=180,
-        text_template="Thirst Factor: {value:.1f}x",
-    )
-    control_panel.add_element(tab_idx, s_thirst, (20, current_y))
-    current_y += y_step
-
-    s_age = ui.LineSlider2D(
-        position=(20, current_y),
-        initial_value=1.0,
-        min_value=0.0,
-        max_value=3.0,
-        length=180,
-        text_template="Age Factor: {value:.1f}x",
-    )
-    control_panel.add_element(tab_idx, s_age, (20, current_y))
-    current_y += y_step
-
-    s_mating = ui.LineSlider2D(
-        position=(20, current_y),
-        initial_value=1.0,
-        min_value=0.0,
-        max_value=3.0,
-        length=180,
-        text_template="Mating Factor: {value:.1f}x",
-    )
-    control_panel.add_element(tab_idx, s_mating, (20, current_y))
-    current_y += y_step
-
-    s_hunting = ui.LineSlider2D(
-        position=(20, current_y),
-        initial_value=1.0,
-        min_value=0.0,
-        max_value=3.0,
-        length=180,
-        text_template="Hunting Factor: {value:.1f}x",
-    )
-    control_panel.add_element(tab_idx, s_hunting, (20, current_y))
-
-    # Event bindings
-    s_speed.on_change = lambda sl: state.update(
-        {f"{species_name}_speed_factor": sl.value}
-    )
-    s_hunger.on_change = lambda sl: state.update(
-        {f"{species_name}_hunger_factor": sl.value}
-    )
-    s_thirst.on_change = lambda sl: state.update(
-        {f"{species_name}_thirst_factor": sl.value}
-    )
-    s_age.on_change = lambda sl: state.update({f"{species_name}_age_factor": sl.value})
-    s_mating.on_change = lambda sl: state.update(
-        {f"{species_name}_mating_factor": sl.value}
-    )
-    s_hunting.on_change = lambda sl: state.update(
-        {f"{species_name}_hunting_factor": sl.value}
-    )
-
-    # Track for reset action
-    species_sliders.append(s_speed)
-    species_sliders.append(s_hunger)
-    species_sliders.append(s_thirst)
-    species_sliders.append(s_age)
-    species_sliders.append(s_mating)
-    species_sliders.append(s_hunting)
-
-
-# Reset All Factors Callback
-def reset_all_factors(event):
-    """
-    Reset all simulation and species multipliers and sync the UI sliders.
-
-    Parameters
-    ----------
-    event : PointerEvent
-        Button click event.
-    """
-    state["global_speed_factor"] = 1.0
-    state["global_hunger_factor"] = 1.0
-    state["global_thirst_factor"] = 1.0
-    state["global_age_factor"] = 1.0
-    state["global_mating_factor"] = 1.0
-    state["global_hunting_factor"] = 1.0
-
-    state["cohesion_mult"] = 1.0
-    state["separation_mult"] = 1.0
-    state["sim_speed"] = 1.0
-
-    for name in ["lion", "elephant", "deer"]:
-        state[f"{name}_speed_factor"] = 1.0
-        state[f"{name}_hunger_factor"] = 1.0
-        state[f"{name}_thirst_factor"] = 1.0
-        state[f"{name}_age_factor"] = 1.0
-        state[f"{name}_mating_factor"] = 1.0
-        state[f"{name}_hunting_factor"] = 1.0
-
-    # Sync UI Sliders
-    slider_g_speed.value = 1.0
-    slider_g_hunger.value = 1.0
-    slider_g_thirst.value = 1.0
-    slider_g_age.value = 1.0
-    slider_g_mating.value = 1.0
-    slider_g_hunting.value = 1.0
-    slider_global_coh.value = 1.0
-    slider_global_sep.value = 1.0
-    slider_global_speed.value = 1.0
-
-    for sl in species_sliders:
-        sl.value = 1.0
-
-
-btn_reset.on_clicked = reset_all_factors
-
-# Build Lion, Elephant, Deer Tabs
-build_species_tab(1, "lion")
-build_species_tab(2, "elephant")
-build_species_tab(3, "deer")
-
-
-def on_tab_change(panel):
-    """
-    Schedule a layout so the newly shown tab's text is positioned correctly.
-
-    Parameters
-    ----------
-    panel : TabUI
-        The panel whose tab changed, required by the callback signature.
-    """
-    state["layout_due"] = [state["clock"], state["clock"] + 0.3]
-
-
-control_panel.on_change = on_tab_change
-
-scene.add(control_panel)
-
-
-# Click selection logic
-def on_click(event):
-    """
-    Select the clicked animal, or clear the selection on the ground or lake.
-
-    Parameters
-    ----------
-    event : PointerEvent
-        The pointer press.
-    """
-    target = event.target
-    if hasattr(target, "agent_idx"):
-        state["selected_animal"] = target.agent_idx
-        print(f"Selected Animal ID #{target.agent_idx}")
-    elif target is ground or target is lake:
-        state["selected_animal"] = None
-
-
-# Keyboard input handlers for flying
-def on_key_down(event):
-    """
-    Record a pressed key for free-fly camera movement.
-
-    Parameters
-    ----------
-    event : KeyboardEvent
-        Key press event.
-    """
-    state["keys"].add(event.key.lower())
-
-
-def on_key_up(event):
-    """
-    Remove a released key from the active movement set.
-
-    Parameters
-    ----------
-    event : KeyboardEvent
-        Key release event.
-    """
-    if event.key.lower() in state["keys"]:
-        state["keys"].remove(event.key.lower())
-
-
-# Drag input handlers for free look
-def is_ui_target(target):
-    """
-    Return whether an event target belongs to the 2D UI overlay.
-
-    Parameters
-    ----------
-    target : WorldObject or None
-        The target of a pointer event.
-
-    Returns
-    -------
-    bool
-        True when the target is part of the UI overlay.
-    """
-    while target is not None:
-        if target is scene.ui_scene:
-            return True
-        target = getattr(target, "parent", None)
-    return False
-
-
-def on_pointer_down(event):
-    """
-    Start free-look camera dragging when pressing outside the UI and animals.
-
-    Parameters
-    ----------
-    event : PointerEvent
-        Pointer press event.
-    """
-    if event.button == 1:
-        # Dragging a slider must not also swing the camera
-        if not hasattr(event.target, "agent_idx") and not is_ui_target(event.target):
-            state["is_dragging_cam"] = True
-            state["last_mouse"] = (event.x, event.y)
-
-
-def on_pointer_move(event):
-    """
-    Update camera yaw and pitch while dragging in free-look mode.
-
-    Parameters
-    ----------
-    event : PointerEvent
-        Pointer move event.
-    """
-    if state["is_dragging_cam"] and state["selected_animal"] is None:
-        if state["last_mouse"] is not None:
-            dx = event.x - state["last_mouse"][0]
-            dy = event.y - state["last_mouse"][1]
-            state["last_mouse"] = (event.x, event.y)
-
-            # Update orientation
-            state["cam_yaw"] -= dx * 0.003
-            state["cam_pitch"] = np.clip(
-                state["cam_pitch"] - dy * 0.003, -np.pi / 2.2, np.pi / 2.2
-            )
-
-
-def on_pointer_up(event):
-    """
-    End free-look camera dragging.
-
-    Parameters
-    ----------
-    event : PointerEvent
-        Pointer release event.
-    """
-    state["is_dragging_cam"] = False
-    state["last_mouse"] = None
-
-
-# Main simulation loop callback
-def sim_tick(showm):
-    """
-    Advance the simulation by the real time since the previous tick.
-
-    Parameters
-    ----------
-    showm : ShowManager
-        The show manager running the simulation.
-    """
-    now = perf_counter()
-    last_tick = state["last_tick"]
-    real_dt = 1.0 / 60.0 if last_tick is None else min(now - last_tick, 0.1)
-    state["last_tick"] = now
-    advance_simulation(
-        showm.screens[0].camera, tuple(showm.renderer.logical_size), real_dt
-    )
-    showm.render()
+for name, params in SPECIES.items():
+    for _ in range(params.count):
+        x, z = np.random.uniform(-250.0, 250.0, 2)
+        spawn_animal(name, np.array([x, 0.0, z]))
+
+###############################################################################
+# Step 7: Give animals needs and goals
+# ------------------------------------
+# An animal works on one need at a time, food or water, and keeps at it until
+# the need is met, so it does not turn around halfway between the lake and its
+# food. It only switches early when the other need becomes urgent.
 
 
 def choose_goal(animal):
-    """
-    Choose which need an animal works on.
-
-    An animal keeps its goal until that need is met, so it does not turn back
-    halfway between the lake and its food. It switches early only when the other
-    need becomes urgent.
-
-    Parameters
-    ----------
-    animal : dict
-        The animal, with its ``hunger``, ``thirst`` and current ``goal``.
-
-    Returns
-    -------
-    str or None
-        ``"food"``, ``"water"``, or None when the animal has nothing to do.
-    """
+    """Choose which need an animal works on."""
     level = {"food": animal["hunger"], "water": animal["thirst"]}
     goal = animal["goal"]
     if goal is not None:
@@ -1283,399 +339,819 @@ def choose_goal(animal):
         if level[goal] > NEED_MET:
             return goal
     due = [need for need in level if level[need] > NEED_START[need]]
-    if not due:
-        return None
-    return max(due, key=lambda need: level[need])
+    return max(due, key=lambda need: level[need]) if due else None
 
 
-def step_ecosystem(dt):
+def update_needs(animal, dt):
+    """Age an animal and build up its hunger and thirst for one step."""
+    species = animal["species"]
+    params = SPECIES[species]
+    animal["age"] += dt * 0.008 * factor("age", species)
+    animal["hunger"] += dt * params.hunger_rate * factor("hunger", species)
+    if np.hypot(animal["pos"][0], animal["pos"][2]) <= LAKE_RADIUS:
+        animal["thirst"] = max(0.0, animal["thirst"] - dt * 15.0)
+    else:
+        animal["thirst"] += dt * params.thirst_rate * factor("thirst", species)
+    animal["hunger"] = min(animal["hunger"], 100.0)
+    animal["thirst"] = min(animal["thirst"], 100.0)
+    animal["cooldown"] = max(0.0, animal["cooldown"] - dt)
+
+    if animal["is_child"]:
+        scale = params.scale * (0.4 + min(0.6, animal["age"] * 0.05))
+        animal["actor"].local.scale = (scale, scale, scale)
+        animal["is_child"] = animal["age"] <= 12.0
+
+    if animal["hunger"] >= 100.0 or animal["thirst"] >= 100.0:
+        animal["health"] -= dt * STARVATION_DAMAGE
+    else:
+        animal["health"] = min(params.health, animal["health"] + dt * 1.5)
+
+
+###############################################################################
+# Step 8: Let animals sense each other
+# ------------------------------------
+# Every step starts with one table of ground distances between all animals, so
+# an animal never scans the whole herd on its own. ``nearest`` and
+# ``flocking_force`` read that table.
+
+
+def sense_world(animals):
+    """Collect positions, velocities and pairwise distances of all animals."""
+    positions = np.array([a["pos"] for a in animals], dtype=np.float64).reshape(-1, 3)
+    positions[:, 1] = 0.0
+    offsets = positions[:, None, :] - positions[None, :, :]
+    return SimpleNamespace(
+        animals=animals,
+        positions=positions,
+        velocities=np.array([a["vel"] for a in animals], dtype=np.float64).reshape(
+            -1, 3
+        ),
+        offsets=offsets,
+        distances=np.linalg.norm(offsets, axis=-1),
+        species={
+            name: np.array(
+                [i for i, a in enumerate(animals) if a["species"] == name], dtype=int
+            )
+            for name in SPECIES
+        },
+        index_by_id={a["id"]: i for i, a in enumerate(animals)},
+    )
+
+
+def nearest(world, i, candidates):
     """
-    Advance every animal by one fixed simulation step.
+    Return the living candidate closest to an animal and its distance.
 
     Parameters
     ----------
-    dt : float
-        Simulated time covered by this step.
+    world : SimpleNamespace
+        The result of ``sense_world``.
+    i : int
+        Index of the animal.
+    candidates : ndarray
+        Indices to search.
     """
-    animals = state["animals"]
+    alive = candidates[[world.animals[j]["health"] > 0.0 for j in candidates]]
+    if alive.size == 0:
+        return None, np.inf
+    best = alive[np.argmin(world.distances[i, alive])]
+    return best, world.distances[i, best]
 
-    # 1. Animal Needs & Aging Update loop
-    for a in animals:
-        # An animal killed in the previous step must not heal before it is removed
-        if a["health"] <= 0.0:
-            continue
-        in_water = np.hypot(a["pos"][0], a["pos"][2]) <= LAKE_RADIUS
 
-        sp = a["species"]
-        a["age"] += dt * 0.008 * state["global_age_factor"] * state[f"{sp}_age_factor"]
+def flocking_force(world, i, mates, weight):
+    """
+    Steer an animal with its herd: stay close, align, and keep apart.
 
-        h_rate = HUNGER_RATE[sp]
-        t_rate = THIRST_RATE[sp]
-
-        # Quench thirst if in water, otherwise build up thirst
-        if in_water:
-            a["thirst"] = max(0.0, a["thirst"] - dt * 15.0)
-        else:
-            a["thirst"] += (
-                dt
-                * t_rate
-                * state["global_thirst_factor"]
-                * state[f"{sp}_thirst_factor"]
+    Parameters
+    ----------
+    world : SimpleNamespace
+        The result of ``sense_world``.
+    i : int
+        Index of the animal.
+    mates : ndarray
+        Indices of the others of its species.
+    weight : float
+        How much it cares about cohesion and alignment.
+    """
+    params = SPECIES[world.animals[i]["species"]]
+    cohesion = alignment = separation = np.zeros(3)
+    if mates.size > 0:
+        squared = world.distances[i, mates] ** 2
+        near = mates[squared < 60.0**2]
+        if near.size > 0:
+            cohesion = world.positions[near].mean(axis=0) - world.positions[i]
+            alignment = world.velocities[near].mean(axis=0) - world.velocities[i]
+        crowded = squared < 12.0**2
+        if np.any(crowded):
+            separation = np.sum(
+                world.offsets[i, mates[crowded]] / (squared[crowded][:, None] + 1e-5),
+                axis=0,
             )
+    return (
+        cohesion * params.cohesion * 0.1 * state["rates"]["cohesion"]
+        + alignment * params.alignment * 0.1
+    ) * weight + separation * params.separation * 0.3 * state["rates"]["separation"]
 
-        # Build up hunger for all species (reduced later via grazing or hunting)
-        a["hunger"] += (
-            dt * h_rate * state["global_hunger_factor"] * state[f"{sp}_hunger_factor"]
-        )
 
-        a["hunger"] = min(a["hunger"], 100.0)
-        a["thirst"] = min(a["thirst"], 100.0)
+###############################################################################
+# Step 9: Hunt, flee and defend
+# -----------------------------
+# Lions chase the nearest deer, or the one a packmate already hunts, and share
+# the kill with the pride. Deer flee lions, lions keep away from elephants, and
+# an adult elephant charges any lion that comes close.
 
-        # Update mating cooldown
-        if a["cooldown"] > 0.0:
-            a["cooldown"] = max(0.0, a["cooldown"] - dt)
 
-        # Growth scaling for children
-        if a["is_child"]:
-            scale = ANIMAL_SCALE[sp] * (0.4 + min(0.6, a["age"] * 0.05))
-            a["actor"].local.scale = [scale, scale, scale]
-            if a["age"] > 12.0:
-                a["is_child"] = False
+def choose_prey(world, i, mates):
+    """
+    Pick the deer a lion hunts.
 
-        # Apply starvation/dehydration damage
-        if a["hunger"] >= 100.0 or a["thirst"] >= 100.0:
-            a["health"] -= dt * STARVATION_DAMAGE
-        else:
-            a["health"] = min(MAX_HEALTH[sp], a["health"] + dt * 1.5)
+    Parameters
+    ----------
+    world : SimpleNamespace
+        The result of ``sense_world``.
+    i : int
+        Index of the animal.
+    mates : ndarray
+        Indices of the others of its species.
+    """
+    lion = world.animals[i]
 
-    # Filter dead animals
-    dead_list = []
-    alive_list = []
+    def live_deer(animal_id):
+        index = world.index_by_id.get(animal_id)
+        if index is None:
+            return None
+        deer = world.animals[index]
+        return index if deer["species"] == "deer" and deer["health"] > 0.0 else None
 
-    for a in animals:
-        limit_age = MAX_AGE[a["species"]]
-        if a["health"] <= 0.0 or a["age"] >= limit_age:
-            dead_list.append(a)
-        else:
-            alive_list.append(a)
+    own = live_deer(lion["hunt_target_id"])
+    if own is not None and world.distances[i, own] < LION_FINISH_RANGE:
+        return own
+    if lion["goal"] != "food" or lion["is_child"]:
+        return None
+    for j in mates[world.distances[i, mates] < 40.0]:
+        packmate_prey = live_deer(world.animals[j]["hunt_target_id"])
+        if packmate_prey is not None:
+            return packmate_prey
+    return nearest(world, i, world.species["deer"])[0]
 
-    # Remove dead actors
-    for a in dead_list:
-        scene.remove(a["actor"])
-        if state["selected_animal"] == a["id"]:
-            state["selected_animal"] = None
 
-    state["animals"] = alive_list
-    animals = state["animals"]
+def attack(world, i, prey, mates, dt):
+    """
+    Let a lion bite its prey, eat, and share the kill when the prey dies.
 
-    # 2. Ecosystem Behaviors, Steer Forces & Movement
-    new_spawns = []
+    Parameters
+    ----------
+    world : SimpleNamespace
+        The result of ``sense_world``.
+    i : int
+        Index of the animal.
+    prey : int
+        Index of the prey.
+    mates : ndarray
+        Indices of the others of its species.
+    dt : float
+        Simulated time of this step.
+    """
+    lion, deer = world.animals[i], world.animals[prey]
+    damage = dt * 45.0 * factor("hunting", "lion")
+    deer["health"] -= damage
+    lion["hunger"] = max(0.0, lion["hunger"] - damage * 1.5)
+    if deer["health"] <= 0.0:
+        pride = mates[world.distances[i, mates] < LION_FINISH_RANGE]
+        for member in (i, *pride):
+            hunter = world.animals[member]
+            if member == i or hunter["hunt_target_id"] == deer["id"]:
+                hunter["hunger"] = 0.0
+                hunter["hunt_target_id"] = None
 
-    # One shared ground-plane distance table replaces per-animal scans of every animal
-    positions = np.array([a["pos"] for a in animals], dtype=np.float64).reshape(-1, 3)
-    positions[:, 1] = 0.0
-    velocities = np.array([a["vel"] for a in animals], dtype=np.float64).reshape(-1, 3)
-    offsets = positions[:, None, :] - positions[None, :, :]  # offsets[i, j] = i - j
-    distances = np.sqrt(np.sum(offsets**2, axis=-1))
-    species_index = {
-        name: np.array(
-            [i for i, a in enumerate(animals) if a["species"] == name], dtype=int
-        )
-        for name in ANIMAL_MODELS
-    }
-    index_by_id = {a["id"]: i for i, a in enumerate(animals)}
 
-    def nearest(i, candidates):
-        """
-        Return the candidate closest to an animal and its distance.
+def try_breeding(world, i, mates, births):
+    """
+    Let a fed, safe adult breed with a nearby partner of the other sex.
 
-        Parameters
-        ----------
-        i : int
-            Index of the animal.
-        candidates : ndarray
-            Indices of the animals to search.
+    Parameters
+    ----------
+    world : SimpleNamespace
+        The result of ``sense_world``.
+    i : int
+        Index of the animal.
+    mates : ndarray
+        Indices of the others of its species.
+    births : list
+        Collects ``(species, position)`` of new babies.
+    """
+    animal = world.animals[i]
+    species = animal["species"]
+    in_species = world.species[species].size + sum(s == species for s, _ in births)
+    if (
+        animal["cooldown"] > 0.0
+        or animal["is_child"]
+        or len(world.animals) + len(births) >= MAX_POPULATION
+        or in_species >= SPECIES[species].limit
+    ):
+        return
+    for j in mates[world.distances[i, mates] < 12.0]:
+        partner = world.animals[j]
+        if (
+            partner["gender"] != animal["gender"]
+            and partner["health"] > 0.0
+            and partner["cooldown"] <= 0.0
+            and not partner["is_child"]
+        ):
+            cooldown = 35.0 / (factor("mating", species) + 1e-5)
+            animal["cooldown"] = partner["cooldown"] = cooldown
+            births.append((species, (world.positions[i] + world.positions[j]) * 0.5))
+            return
 
-        Returns
-        -------
-        tuple
-            The closest candidate index and its distance, or None and infinity
-            when there are no candidates.
-        """
-        candidates = candidates[[animals[j]["health"] > 0.0 for j in candidates]]
-        if candidates.size == 0:
-            return None, np.inf
-        best = candidates[np.argmin(distances[i, candidates])]
-        return best, distances[i, best]
 
-    for i, a in enumerate(animals):
-        # Animals killed earlier in this step neither move nor breed
-        if a["health"] <= 0.0:
-            continue
-        sp = a["species"]
-        # Base movement speed scaled by speed factors
-        current_max_speed = (
-            BASE_SPEED[sp] * state["global_speed_factor"] * state[f"{sp}_speed_factor"]
-        )
-        run_speed_val = (
-            RUN_SPEED[sp] * state["global_speed_factor"] * state[f"{sp}_speed_factor"]
-        )
+###############################################################################
+# Step 10: Step the ecosystem
+# ---------------------------
+# One step updates every animal's needs, removes the dead, and then lets each
+# survivor add up its steering forces: herd, thirst, hunger, fear and the edge
+# of the map. The animal then moves along the sum, never faster than its
+# current speed limit.
 
-        if a["is_child"]:
-            current_max_speed *= 0.6
-            run_speed_val *= 0.6
 
-        a["goal"] = choose_goal(a)
-        seek_water = a["goal"] == "water"
-        seek_food = a["goal"] == "food"
+def step_animal(world, i, dt, births):
+    """
+    Steer and move one animal for one step.
 
-        # Species Grouping / Flocking dynamics
-        same_species = species_index[sp]
-        same_species = same_species[same_species != i]
+    Parameters
+    ----------
+    world : SimpleNamespace
+        The result of ``sense_world``.
+    i : int
+        Index of the animal.
+    dt : float
+        Simulated time of this step.
+    births : list
+        Collects ``(species, position)`` of new babies.
+    """
+    animal = world.animals[i]
+    species = animal["species"]
+    params = SPECIES[species]
+    position = world.positions[i]
+    child = animal["is_child"]
+    walk = params.speed * factor("speed", species) * (0.6 if child else 1.0)
+    run = params.run_speed * factor("speed", species) * (0.6 if child else 1.0)
 
-        flock_cohesion = np.zeros(3)
-        flock_alignment = np.zeros(3)
-        flock_separation = np.zeros(3)
+    animal["goal"] = choose_goal(animal)
+    mates = world.species[species]
+    mates = mates[mates != i]
+    steer = flocking_force(world, i, mates, 0.1 if animal["goal"] else 1.0)
 
-        if same_species.size > 0:
-            diffs = offsets[i, same_species]
-            dists_sq = distances[i, same_species] ** 2
-            neighbors = same_species[dists_sq < 60.0**2]
-            sep_mask = dists_sq < 12.0**2
+    if animal["goal"] == "water" and np.linalg.norm(position) > LAKE_RADIUS:
+        steer -= unit(position) * 2.8
 
-            if neighbors.size > 0:
-                flock_cohesion = positions[neighbors].mean(axis=0) - positions[i]
-                flock_alignment = velocities[neighbors].mean(axis=0) - a["vel"]
+    if species != "lion" and animal["goal"] == "food":
+        to_patches = VEGETATION_PATCHES - position
+        patch_distance = np.linalg.norm(to_patches, axis=1)
+        closest = np.argmin(patch_distance)
+        steer += unit(to_patches[closest]) * 2.2
+        if patch_distance[closest] < 25.0:
+            animal["hunger"] = max(0.0, animal["hunger"] - dt * 15.0)
 
-            if np.any(sep_mask):
-                flock_separation = np.sum(
-                    diffs[sep_mask] / (dists_sq[sep_mask][:, None] + 1e-5), axis=0
-                )
-
-        flock_weight = 1.0
-        if a["goal"] is not None:
-            flock_weight = 0.1
-
-        coeffs = GROUP_COEFFS[sp]
-        steer = (
-            flock_cohesion * coeffs["cohesion"] * 0.1 * state["cohesion_mult"]
-            + flock_alignment * coeffs["alignment"] * 0.1
-        ) * flock_weight + flock_separation * coeffs["separation"] * 0.3 * state[
-            "separation_mult"
+    if child:
+        adults_near = [
+            j
+            for j in mates[world.distances[i, mates] < NURSING_RANGE]
+            if not world.animals[j]["is_child"] and world.animals[j]["health"] > 0.0
         ]
+        if adults_near:
+            animal["hunger"] = max(0.0, animal["hunger"] - dt * 15.0)
+        elif species == "lion" and animal["goal"] == "food":
+            adults = mates[[not world.animals[j]["is_child"] for j in mates]]
+            adult, _ = nearest(world, i, adults)
+            if adult is not None:
+                steer -= unit(world.offsets[i, adult]) * 2.2
 
-        # Lake Seeking (Thirst)
-        if seek_water:
-            d_lake = np.linalg.norm(positions[i])
-            if d_lake > LAKE_RADIUS:
-                steer -= (positions[i] / (d_lake + 1e-5)) * 2.8
+    prey = choose_prey(world, i, mates) if species == "lion" else None
+    animal["hunt_target_id"] = None if prey is None else world.animals[prey]["id"]
+    if prey is not None:
+        speed_limit = run
+        steer -= unit(world.offsets[i, prey]) * 3.8
+        if world.distances[i, prey] < 3.5:
+            attack(world, i, prey, mates, dt)
+    else:
+        speed_limit = walk
 
-        # Grazing (Deers and Elephants feeding on vegetation patches)
-        if sp in ["deer", "elephant"] and seek_food:
-            to_patches = VEG_PATCH_CENTERS - positions[i]
-            patch_dists = np.linalg.norm(to_patches, axis=1)
-            closest_patch = np.argmin(patch_dists)
-            min_d = patch_dists[closest_patch]
-            steer += (to_patches[closest_patch] / (min_d + 1e-5)) * 2.2
-            if min_d < 25.0:
-                a["hunger"] = max(0.0, a["hunger"] - dt * 15.0)
+    if species == "deer":
+        lion, distance = nearest(world, i, world.species["lion"])
+        if lion is not None and distance < DEER_FLEE_RANGE:
+            speed_limit = run
+            steer += unit(world.offsets[i, lion]) * 3.8
 
-        # Young animals feed from any adult of their species close by
-        if a["is_child"]:
-            near = same_species[distances[i, same_species] < NURSING_RANGE]
-            if any(
-                not animals[j]["is_child"] and animals[j]["health"] > 0.0 for j in near
-            ):
-                a["hunger"] = max(0.0, a["hunger"] - dt * 15.0)
-            elif sp == "lion" and seek_food:
-                # Cubs cannot hunt, so a hungry cub goes back to the pride
-                adults = same_species[
-                    [not animals[j]["is_child"] for j in same_species]
-                ]
-                adult, dist = nearest(i, adults)
-                if adult is not None:
-                    steer -= (offsets[i, adult] / (dist + 1e-5)) * 2.2
+    if species == "lion":
+        bold = prey is not None and animal["health"] > 0.6 * params.health
+        reach = LION_HUNT_FLEE_RANGE if bold else LION_FLEE_RANGE
+        elephants = world.species["elephant"]
+        elephants = elephants[world.distances[i, elephants] < reach]
+        if elephants.size > 0:
+            speed_limit = run
+            directions = world.offsets[i, elephants] / (
+                world.distances[i, elephants][:, None] + 1e-5
+            )
+            steer += directions.sum(axis=0) * 3.8
 
-        # Hunting state & pack coordination (Lions targeting Deers)
-        a_target = None
-        own = index_by_id.get(a["hunt_target_id"])
+    if species == "elephant" and not child:
+        lions = world.species["lion"]
+        lion, distance = nearest(
+            world, i, lions[[not world.animals[j]["is_child"] for j in lions]]
+        )
+        if lion is not None and distance < ELEPHANT_CHARGE_RANGE:
+            speed_limit = run
+            steer -= unit(world.offsets[i, lion]) * 4.2
+            if distance < 4.5:
+                world.animals[lion]["health"] -= dt * ELEPHANT_DAMAGE
+
+    idle = animal["goal"] is None and prey is None
+    if idle:
+        speed_limit *= 0.3
+        try_breeding(world, i, mates, births)
+
+    if np.linalg.norm(position) > MAP_RADIUS - 10.0:
+        steer -= unit(position) * 3.5
+
+    velocity = animal["vel"] + steer * dt * 22.0
+    velocity[1] = 0.0
+    speed = np.linalg.norm(velocity)
+    if speed > speed_limit:
+        velocity *= speed_limit / speed
+    elif speed < MIN_SPEED:
+        velocity *= MIN_SPEED / (speed + 1e-5)
+    animal["vel"] = velocity.astype(np.float32)
+    animal["pos"] += animal["vel"] * dt
+
+    distance_from_center = np.hypot(animal["pos"][0], animal["pos"][2])
+    if distance_from_center > MAP_RADIUS:
+        animal["pos"][[0, 2]] *= MAP_RADIUS / distance_from_center
+        inward = -animal["pos"] * np.array([1.0, 0.0, 1.0])
+        animal["vel"] = (unit(inward) * np.linalg.norm(animal["vel"])).astype(
+            np.float32
+        )
+    animal["pos"][1] = get_terrain_height(animal["pos"][0], animal["pos"][2])
+    if np.linalg.norm(animal["vel"]) > 1e-3:
+        animal["heading"] = unit(animal["vel"])
+
+
+def step_ecosystem(dt):
+    """Advance every animal by one fixed simulation step."""
+    for animal in state["animals"]:
+        if animal["health"] > 0.0:
+            update_needs(animal, dt)
+
+    living = []
+    for animal in state["animals"]:
         if (
-            sp == "lion"
-            and own is not None
-            and animals[own]["species"] == "deer"
-            and animals[own]["health"] > 0.0
-            and distances[i, own] < LION_FINISH_RANGE
+            animal["health"] <= 0.0
+            or animal["age"] >= SPECIES[animal["species"]].max_age
         ):
-            # A lion close to its prey finishes the kill even once fed
-            a_target = own
-        elif sp == "lion" and seek_food and not a["is_child"]:
-            # Follow the first nearby packmate that is already hunting live prey
-            for j in same_species[distances[i, same_species] < 40.0]:
-                candidate = index_by_id.get(animals[j]["hunt_target_id"])
-                if (
-                    candidate is not None
-                    and animals[candidate]["species"] == "deer"
-                    and animals[candidate]["health"] > 0.0
-                ):
-                    a_target = candidate
-                    break
-
-            if a_target is None:
-                a_target, _ = nearest(i, species_index["deer"])
-
-        if a_target is not None:
-            target_deer = animals[a_target]
-            min_d = distances[i, a_target]
-            a["hunt_target_id"] = target_deer["id"]
-            current_max_speed = run_speed_val
-            steer -= (offsets[i, a_target] / (min_d + 1e-5)) * 3.8
-
-            # Attack/Deal damage over time
-            if min_d < 3.5:
-                damage = (
-                    dt
-                    * 45.0
-                    * state["global_hunting_factor"]
-                    * state["lion_hunting_factor"]
-                )
-                target_deer["health"] -= damage
-                # Reduce hunger while eating
-                a["hunger"] = max(0.0, a["hunger"] - damage * 1.5)
-                if target_deer["health"] <= 0.0:
-                    # The pride shares the kill with every lion on the hunt
-                    pride = same_species[distances[i, same_species] < LION_FINISH_RANGE]
-                    for j in pride:
-                        if animals[j]["hunt_target_id"] == target_deer["id"]:
-                            animals[j]["hunger"] = 0.0
-                            animals[j]["hunt_target_id"] = None
-                    a["hunger"] = 0.0
-                    a["hunt_target_id"] = None
+            scene.remove(animal["actor"])
+            if state["selected_animal"] == animal["id"]:
+                state["selected_animal"] = None
         else:
-            a["hunt_target_id"] = None
+            living.append(animal)
+    state["animals"] = living
 
-        # Predator Avoidance (Deers running from Lions)
-        if sp == "deer":
-            closest_lion, min_d = nearest(i, species_index["lion"])
-            if closest_lion is not None and min_d < DEER_FLEE_RANGE:
-                current_max_speed = run_speed_val
-                steer += (offsets[i, closest_lion] / (min_d + 1e-5)) * 3.8
-
-        # Lions avoid Elephants
-        if sp == "lion":
-            close = species_index["elephant"]
-            # A healthy lion on a hunt braves elephants, a wounded one keeps away
-            bold = a_target is not None and a["health"] > 0.6 * MAX_HEALTH["lion"]
-            flee_range = LION_HUNT_FLEE_RANGE if bold else LION_FLEE_RANGE
-            close = close[distances[i, close] < flee_range]
-            if close.size > 0:
-                current_max_speed = run_speed_val
-                steer += (
-                    np.sum(
-                        offsets[i, close] / (distances[i, close][:, None] + 1e-5),
-                        axis=0,
-                    )
-                    * 3.8
-                )
-
-        # Elephant Family Defense & Retaliation against Lions
-        if sp == "elephant" and not a["is_child"]:
-            lions = species_index["lion"]
-            adult_lions = lions[[not animals[j]["is_child"] for j in lions]]
-            target_lion, dist = nearest(i, adult_lions)
-            if target_lion is not None and dist < ELEPHANT_CHARGE_RANGE:
-                current_max_speed = run_speed_val
-                steer -= (offsets[i, target_lion] / (dist + 1e-5)) * 4.2
-                if dist < 4.5:
-                    animals[target_lion]["health"] -= dt * ELEPHANT_DAMAGE
-
-        is_satiated = a["goal"] is None and a_target is None
-        if is_satiated:
-            current_max_speed *= 0.3  # chill out / wander slowly
-
-        # Breeding Logic
-        if (
-            is_satiated
-            and a["cooldown"] <= 0.0
-            and not a["is_child"]
-            and len(animals) + len(new_spawns) < MAX_POPULATION
-            and species_index[sp].size + sum(s == sp for s, _ in new_spawns)
-            < SPECIES_LIMIT[sp]
-        ):
-            for j in same_species[distances[i, same_species] < 12.0]:
-                partner = animals[j]
-                if (
-                    partner["gender"] != a["gender"]
-                    and partner["health"] > 0.0
-                    and partner["cooldown"] <= 0.0
-                    and not partner["is_child"]
-                ):
-                    cooldown_val = 35.0 / (
-                        state["global_mating_factor"] * state[f"{sp}_mating_factor"]
-                        + 1e-5
-                    )
-                    a["cooldown"] = cooldown_val
-                    partner["cooldown"] = cooldown_val
-                    new_spawns.append((sp, (positions[i] + positions[j]) * 0.5))
-                    break
-
-        # Map Boundaries Constraint
-        dist_from_origin = np.linalg.norm(positions[i])
-        if dist_from_origin > 280.0:
-            steer -= (positions[i] / (dist_from_origin + 1e-5)) * 3.5
-
-        # Update velocity & limit speed
-        a["vel"] += steer * dt * 22.0
-        a["vel"][1] = 0.0  # Animals steer on the ground plane only
-        speed = np.linalg.norm(a["vel"])
-        if speed > current_max_speed:
-            a["vel"] = (a["vel"] / speed) * current_max_speed
-        elif speed < MIN_SPEED:
-            a["vel"] = (a["vel"] / (speed + 1e-5)) * MIN_SPEED
-
-        # Position update
-        a["pos"] += a["vel"] * dt
-
-        # Hard Boundary constraint: keep inside boundary radius of 290
-        d_origin = np.hypot(a["pos"][0], a["pos"][2])
-        if d_origin > 290.0:
-            inward = np.array([-a["pos"][0], 0.0, -a["pos"][2]]) / d_origin
-            a["pos"][0] *= 290.0 / d_origin
-            a["pos"][2] *= 290.0 / d_origin
-            a["vel"] = (inward * np.linalg.norm(a["vel"])).astype(np.float32)
-
-        # Project animal pos dynamically to follow terrain elevation changes
-        a["pos"][1] = get_terrain_height(a["pos"][0], a["pos"][2])
-
-        speed = np.linalg.norm(a["vel"])
-        if speed > 1e-3:
-            a["heading"] = a["vel"] / speed
-
-    # Spawn new babies
-    for species, position in new_spawns:
+    world = sense_world(living)
+    births = []
+    for i, animal in enumerate(living):
+        if animal["health"] > 0.0:
+            step_animal(world, i, dt, births)
+    for species, position in births:
         spawn_animal(species, position, is_child=True)
 
 
-def advance_simulation(camera, screen_size, real_dt):
+###############################################################################
+# Step 11: Build the heads-up display
+# -----------------------------------
+# The info panel shows the population and the stats of the animal we follow,
+# with one button per species and a button back to the bird's-eye view. The
+# tuning panel is a ``TabUI`` with one tab for the whole jungle and one per
+# species.
+#
+# Each slider row is a fixed name on the left and a slider on the right. The
+# slider's own label is only its ``1.0x`` value, so when we drag the handle just
+# that value follows it and the name stays put.
+
+LABEL_COLOR = (0.85, 0.85, 0.85)
+TITLE_COLOR = (0.95, 0.8, 0.2)
+BUTTON_STATES = {
+    "default": (0.15, 0.25, 0.15),
+    "hover": (0.3, 0.4, 0.3),
+    "pressed": (0.1, 0.2, 0.1),
+}
+
+
+def add_text(parent, text, position, *, tab=None, title=False):
     """
-    Advance the ecosystem, the UI and the camera by one step.
+    Add a text label to a panel.
+
+    Parameters
+    ----------
+    parent : Panel2D or TabUI
+        Panel or tab container.
+    text : str
+        Label text.
+    position : ndarray
+        Where it goes.
+    tab : int, optional
+        Tab index in ``control_panel``.
+    title : bool, optional
+        Draw it as a gold section title.
+    """
+    label = ui.TextBlock2D(
+        text=text,
+        font_size=14 if title else 13,
+        color=TITLE_COLOR if title else LABEL_COLOR,
+        bold=title,
+        dynamic_bbox=True,
+    )
+    if tab is None:
+        parent.add_element(label, position)
+    else:
+        parent.add_element(tab, label, position)
+    return label
+
+
+def add_button(panel, text, position, size, on_click):
+    """
+    Add a text button to a panel.
+
+    Parameters
+    ----------
+    panel : Panel2D
+        Receiving panel.
+    text : str
+        Label text.
+    position : ndarray
+        Where it goes.
+    size : (int, int)
+        Width and height.
+    on_click : callable
+        Called with the click event.
+    """
+    button = ui.TextButton2D(text, size=size, font_size=13, states=BUTTON_STATES)
+    button.on_clicked = on_click
+    panel.add_element(button, position)
+
+
+def find_animal(animal_id):
+    """Look up a living animal by id."""
+    return next((a for a in state["animals"] if a["id"] == animal_id), None)
+
+
+def select_closest_animal(species):
+    """Follow the animal of ``species`` closest to the camera."""
+    candidates = [a for a in state["animals"] if a["species"] == species]
+    if candidates:
+        closest = min(
+            candidates, key=lambda a: np.linalg.norm(a["pos"] - state["cam_pos"])
+        )
+        state["selected_animal"] = closest["id"]
+        state["homing"] = False
+
+
+def go_to_birds_eye(event):
+    """Stop following an animal and fly the camera back to the overview."""
+    state["selected_animal"] = None
+    state["homing"] = True
+
+
+info_panel = ui.Panel2D(
+    size=(320, 315), color=(0.06, 0.09, 0.06), has_border=True, border_width=2
+)
+add_text(info_panel, "JUNGLE ECOSYSTEM", (20, 15), title=True)
+legend = add_text(info_panel, "", (20, 42))
+for column, name in enumerate(SPECIES):
+    add_button(
+        info_panel,
+        name.upper(),
+        (20 + column * 95, 68),
+        (85, 26),
+        lambda event, name=name: select_closest_animal(name),
+    )
+add_button(info_panel, "BIRD'S EYE", (20, 102), (275, 26), go_to_birds_eye)
+add_text(info_panel, "SELECTED ANIMAL STATUS", (20, 143), title=True)
+stats_left = add_text(info_panel, "", (20, 167))
+stats_right = add_text(info_panel, "", (165, 167))
+
+control_panel = ui.TabUI(
+    size=(340, 700),
+    tab_titles=["Global", "Lion", "Elephant", "Deer"],
+    startup_tab_id=0,
+    font_size=16,
+    active_color=(0.2, 0.5, 0.8),
+    inactive_color=(0.3, 0.3, 0.3),
+)
+sliders = []
+
+
+def add_slider(tab, y, name, values, key, *, low=0.0, high=3.0):
+    """
+    Add a labelled slider row that edits ``values[key]``.
+
+    Parameters
+    ----------
+    tab : int
+        Tab index in ``control_panel``.
+    y : float
+        Vertical position.
+    name : str
+        Fixed label.
+    values : dict
+        Dict that receives the value.
+    key : str
+        Key of ``values``.
+    low : float, optional
+        Smallest value.
+    high : float, optional
+        Largest value.
+    """
+    add_text(control_panel, name, (20, y + 2), tab=tab)
+    slider = ui.LineSlider2D(
+        initial_value=1.0,
+        min_value=low,
+        max_value=high,
+        length=170,
+        font_size=13,
+        text_template="{value:.1f}x",
+    )
+
+    def on_change(slider):
+        values[key] = slider.value
+
+    slider.on_change = on_change
+    control_panel.add_element(tab, slider, (130, y))
+    sliders.append(slider)
+
+
+def reset_factors(event):
+    """Put every slider, and so every multiplier, back to one."""
+    for slider in sliders:
+        slider.value = 1.0
+
+
+for tab, scope in enumerate(("global", *SPECIES)):
+    add_text(
+        control_panel, f"{scope.upper()} TUNING FACTORS", (20, 15), tab=tab, title=True
+    )
+    shown = [n for n in FACTORS if n != "hunting" or scope in ("global", "lion")]
+    for row, name in enumerate(shown):
+        add_slider(
+            tab, 75 + row * 50, f"{name.title()} Factor", state["factors"][scope], name
+        )
+
+add_text(control_panel, "SIMULATION RATE CONTROLS", (20, 385), tab=0, title=True)
+for row, (key, label, high) in enumerate(
+    (
+        ("cohesion", "Cohesion", 3.0),
+        ("separation", "Separation", 3.0),
+        ("speed", "Sim Speed", 10.0),
+    )
+):
+    add_slider(
+        0,
+        435 + row * 50,
+        label,
+        state["rates"],
+        key,
+        low=1.0 if key == "speed" else 0.0,
+        high=high,
+    )
+reset_button = ui.TextButton2D(
+    "RESET ALL FACTORS", size=(250, 26), font_size=13, states=BUTTON_STATES
+)
+reset_button.on_clicked = reset_factors
+control_panel.add_element(0, reset_button, (20, 590))
+
+scene.add(info_panel, control_panel)
+
+###############################################################################
+# Step 12: Move the camera
+# ------------------------
+# The camera has three modes, and each frame runs exactly one of them:
+#
+# * *chase*: an animal is selected and the camera glides to a spot behind it;
+# * *homing*: the *BIRD'S EYE* button was pressed and the camera glides back to
+#   the overview;
+# * *free flight*: the user flies the camera with the keys, the mouse and the
+#   wheel.
+#
+# The camera keeps its own yaw and pitch, so we switch FURY's camera controller
+# off. Whatever the mode, the camera is finally clamped above the ground and
+# inside the map, so no input can send it somewhere the view is lost.
+
+HOME_POSITION = np.array([0.0, 170.0, 240.0])
+HOME_TARGET = np.array([0.0, 0.0, 30.0])
+PITCH_LIMIT = np.pi / 2.2
+CAMERA_LIMIT = 350.0
+CAMERA_CEILING = 400.0
+FLY_SPEED = 150.0
+LOOK_KEY_SPEED = 1.5
+ZOOM_PER_WHEEL_UNIT = 0.25
+FLY_KEYS = {"w": (0, 0, -1), "s": (0, 0, 1), "a": (-1, 0, 0), "d": (1, 0, 0)}
+LIFT_KEYS = {"q": 1.0, "e": -1.0}
+LOOK_KEYS = {
+    "arrowleft": (1, 0),
+    "arrowright": (-1, 0),
+    "arrowup": (0, 1),
+    "arrowdown": (0, -1),
+}
+
+
+def look_rotation():
+    """Return the camera rotation for the current yaw and pitch."""
+    yaw = linalg.quat_from_axis_angle((0, 1, 0), state["yaw"])
+    pitch = linalg.quat_from_axis_angle((1, 0, 0), state["pitch"])
+    return linalg.quat_mul(yaw, pitch)
+
+
+def read_look_angles(camera):
+    """Store the yaw and pitch the camera currently looks with."""
+    forward = linalg.vec_transform_quat((0.0, 0.0, -1.0), camera.local.rotation)
+    state["yaw"] = np.arctan2(-forward[0], -forward[2])
+    state["pitch"] = np.arcsin(np.clip(forward[1], -0.99, 0.99))
+
+
+def glide_camera(camera, position, target, real_dt):
+    """
+    Move the camera part of the way to a position while it looks at a target.
 
     Parameters
     ----------
     camera : Camera
-        The camera to move.
-    screen_size : tuple of float
-        Logical window size used to lay out the UI.
+        The camera.
+    position : ndarray
+        Where it goes.
+    target : ndarray
+        The point to look at.
     real_dt : float
-        Real time covered by this step in seconds.
+        Real time since the last frame in seconds.
     """
-    state["clock"] += real_dt
-    now = state["clock"]
+    follow = 1.0 - np.exp(-6.0 * real_dt)
+    camera.local.position = (
+        camera.local.position + (position - camera.local.position) * follow
+    )
+    camera.look_at(target)
+    read_look_angles(camera)
 
-    # FURY reframes the camera on resize, so restore where this demo left it
-    camera.local.position = state["cam_pos"]
 
-    # Laying out the UI is expensive, so never do it every frame. Text sizes are only
-    # known once drawn, so repeat it shortly after startup or a window resize.
+def fly_camera(camera, real_dt):
+    """Turn and move the camera from the keys and the wheel."""
+    turn = LOOK_KEY_SPEED * real_dt
+    move, lift = np.zeros(3), 0.0
+    for key in state["keys"]:
+        dyaw, dpitch = LOOK_KEYS.get(key, (0, 0))
+        state["yaw"] += turn * dyaw
+        state["pitch"] = np.clip(
+            state["pitch"] + turn * dpitch, -PITCH_LIMIT, PITCH_LIMIT
+        )
+        move += FLY_KEYS.get(key, (0, 0, 0))
+        lift += LIFT_KEYS.get(key, 0.0)
+    camera.local.rotation = look_rotation()
+
+    direction = np.array([0.0, lift, 0.0])
+    if np.any(move):
+        direction += linalg.vec_transform_quat(unit(move), camera.local.rotation)
+    if np.any(direction):
+        direction = unit(direction)
+    camera.local.position = camera.local.position + direction * FLY_SPEED * real_dt
+    forward = linalg.vec_transform_quat((0.0, 0.0, -1.0), camera.local.rotation)
+    camera.local.position = camera.local.position + forward * state["zoom"]
+
+
+def update_camera(camera, selected, real_dt):
+    """
+    Run the camera mode that applies this frame, then keep the camera in bounds.
+
+    Parameters
+    ----------
+    camera : Camera
+        The camera.
+    selected : dict or None
+        The followed animal, or None.
+    real_dt : float
+        Real time since the last frame in seconds.
+    """
+    distance = state["chase_distance"]
+    if selected is not None:
+        heading = selected["heading"]
+        position = (
+            selected["pos"] - heading * distance + np.array([0.0, distance / 2, 0.0])
+        )
+        glide_camera(camera, position, selected["pos"] + heading * 4.0, real_dt)
+    elif state["homing"]:
+        glide_camera(camera, HOME_POSITION, HOME_TARGET, real_dt)
+        state["homing"] = np.linalg.norm(camera.local.position - HOME_POSITION) > 1.0
+    else:
+        fly_camera(camera, real_dt)
+    state["zoom"] = 0.0
+
+    x, y, z = camera.local.position
+    x, z = np.clip([x, z], -CAMERA_LIMIT, CAMERA_LIMIT)
+    y = np.clip(y, get_terrain_height(x, z) + 5.0, CAMERA_CEILING)
+    camera.local.position = np.array([x, y, z])
+    state["cam_pos"] = np.array(camera.local.position)
+
+
+###############################################################################
+# Step 13: Read the mouse and keyboard
+# ------------------------------------
+# These handlers only record what the user did. ``update_camera`` applies it on
+# the next frame. A press on an animal selects it, a press on the ground starts
+# a look-around drag and unselects, and a press on the HUD does neither, so
+# dragging a slider never swings the camera. The wheel adds to ``state["zoom"]``
+# when flying and changes how far behind the animal the camera sits when chasing.
+
+
+def is_ui_target(target):
+    """Return whether an event target belongs to the 2D UI overlay."""
+    while target is not None:
+        if target is scene.ui_scene:
+            return True
+        target = getattr(target, "parent", None)
+    return False
+
+
+def on_pointer_down(event):
+    """Select the pressed animal, or start looking around when pressing the world."""
+    if hasattr(event.target, "animal_id"):
+        state["selected_animal"] = event.target.animal_id
+        state["homing"] = False
+    elif event.button == 1 and not is_ui_target(event.target):
+        state["selected_animal"] = None
+        state["drag_from"] = (event.x, event.y)
+
+
+def on_pointer_move(event):
+    """Turn the camera while the pointer is dragged over the world."""
+    if state["drag_from"] is None:
+        return
+    dx, dy = event.x - state["drag_from"][0], event.y - state["drag_from"][1]
+    state["drag_from"] = (event.x, event.y)
+    state["homing"] = False
+    state["yaw"] -= dx * 0.003
+    state["pitch"] = np.clip(state["pitch"] - dy * 0.003, -PITCH_LIMIT, PITCH_LIMIT)
+
+
+def on_pointer_up(event):
+    """Stop looking around."""
+    state["drag_from"] = None
+
+
+def on_wheel(event):
+    """Zoom: move the flying camera forward, or the chase camera closer."""
+    if is_ui_target(event.target):
+        return
+    amount = -np.clip(event.dy, -300.0, 300.0) * ZOOM_PER_WHEEL_UNIT
+    state["homing"] = False
+    if state["selected_animal"] is None:
+        state["zoom"] += amount
+    else:
+        state["chase_distance"] = np.clip(
+            state["chase_distance"] - amount / 3, 8.0, 80.0
+        )
+
+
+def on_key_down(event):
+    """Record a pressed key for free-flight movement."""
+    key = event.key.lower()
+    state["keys"].add(key)
+    if key in FLY_KEYS or key in LIFT_KEYS or key in LOOK_KEYS:
+        state["homing"] = False
+
+
+def on_key_up(event):
+    """Forget a released key."""
+    state["keys"].discard(event.key.lower())
+
+
+def bind_input(renderer):
+    """Connect the handlers above to a renderer."""
+    for handler, event_type in (
+        (on_pointer_down, EventType.POINTER_DOWN),
+        (on_pointer_move, EventType.POINTER_MOVE),
+        (on_pointer_up, EventType.POINTER_UP),
+        (on_wheel, EventType.WHEEL),
+        (on_key_down, EventType.KEY_DOWN),
+        (on_key_up, EventType.KEY_UP),
+    ):
+        renderer.add_event_handler(handler, event_type)
+
+
+###############################################################################
+# Step 14: Run the loop
+# ---------------------
+# Every frame ``advance_simulation`` steps the ecosystem in small slices,
+# moves the meshes to where the animals now are, refreshes the labels a few
+# times a second, and then moves the camera. Laying out text is slow, so the
+# HUD is only laid out after a resize.
+
+
+def layout_hud(now, screen_size):
+    """Place the two panels, repeating shortly after a resize."""
     if screen_size != state["screen_size"]:
         state["screen_size"] = screen_size
         state["layout_due"] = [now, now + 0.3, now + 1.0]
@@ -1684,193 +1160,115 @@ def advance_simulation(camera, screen_size, real_dt):
         info_panel.set_position((15, 15))
         control_panel.set_position((screen_size[0] - 340.0, 15.0))
 
-    # Large steps let animals jump past each other, so split the time into small
-    # steps. A slow machine runs the ecosystem slower rather than less accurately.
-    sim_time = real_dt * SIM_TIME_SCALE * state["sim_speed"]
-    steps = max(1, int(np.ceil(sim_time / MAX_SIM_STEP - 1e-9)))
-    steps = min(steps, MAX_SIM_STEPS_PER_FRAME)
-    for _ in range(steps):
-        step_ecosystem(min(sim_time / steps, MAX_SIM_STEP))
-    animals = state["animals"]
-    # Only the last sub-step is drawn, so move the actors once per frame
-    for a in animals:
-        a["actor"].local.position = a["pos"]
-        angle = np.arctan2(a["heading"][0], a["heading"][2])
-        a["actor"].local.rotation = [0.0, np.sin(angle / 2.0), 0.0, np.cos(angle / 2.0)]
-    num_lions = sum(a["species"] == "lion" for a in animals)
-    num_elephants = sum(a["species"] == "elephant" for a in animals)
-    num_deers = len(animals) - num_lions - num_elephants
 
-    # 3. UI Status updates
-    # Text layout is costly and unreadable at frame rate, so refresh 5 times a second
-    refresh_labels = now >= state["next_label_update"]
-    if refresh_labels:
-        state["next_label_update"] = now + 0.2
-        lbl_legend.message = (
-            f"Lions: {num_lions} | Elephants: {num_elephants} | Deers: {num_deers}"
-        )
-
-    selected = state["selected_animal"]
-
-    # Hover the selection marker above the selected animal
-    selection_marker.visible = False
-    for a in animals:
-        if a["id"] == selected:
-            top = ANIMAL_HEIGHT[a["species"]] * a["actor"].local.scale[1] + 3.0
-            selection_marker.local.position = a["pos"] + np.array([0.0, top, 0.0])
-            selection_marker.visible = True
-            break
-
-    # 4. Camera Control (Focus vs Free look Fly mode)
-    if selected is not None:
-        selected_a = None
-        for a in animals:
-            if a["id"] == selected:
-                selected_a = a
-                break
-
-        if selected_a is not None:
-            gender_txt = "Male" if selected_a["gender"] == "M" else "Female"
-            type_txt = "Calf" if selected_a["is_child"] else "Adult"
-            if selected_a["species"] == "deer":
-                type_txt = "Fawn" if selected_a["is_child"] else "Adult"
-            elif selected_a["species"] == "lion":
-                type_txt = "Cub" if selected_a["is_child"] else "Adult"
-
-            # Display stats on details card (Two columns)
-            if refresh_labels:
-                lbl_animal_info_left.message = (
-                    f"Species: {selected_a['species'].upper()}\n"
-                    f"Class: {type_txt}\n"
-                    f"Sex: {gender_txt}\n"
-                    f"Health: {selected_a['health']:.1f}"
-                )
-                lbl_animal_info_right.message = (
-                    f"Hunger: {selected_a['hunger']:.1f}%\n"
-                    f"Thirst: {selected_a['thirst']:.1f}%\n"
-                    f"Age: {selected_a['age']:.1f}\n"
-                    f"CD: {selected_a['cooldown']:.1f}s"
-                )
-
-            # Chase camera positioning
-            b_pos = selected_a["pos"]
-            h = selected_a["heading"]
-
-            target_cam_pos = b_pos - h * 25.0 + np.array([0.0, 12.0, 0.0])
-            follow = 1.0 - np.exp(-6.0 * real_dt)  # Same feel at any frame rate
-            camera.local.position = (
-                camera.local.position
-                + (target_cam_pos - camera.local.position) * follow
-            )
-            camera.look_at(b_pos + h * 4.0)
-
-            # Update camera look rotation states to match
-            diff = b_pos - camera.local.position
-            # Free-look forward is (-sin yaw, -cos yaw) on the ground plane
-            state["cam_yaw"] = np.arctan2(-diff[0], -diff[2])
-            state["cam_pitch"] = np.arcsin(
-                np.clip(diff[1] / (np.linalg.norm(diff) + 1e-5), -0.99, 0.99)
-            )
-        else:
-            state["selected_animal"] = None
-    else:
-        if refresh_labels:
-            lbl_animal_info_left.message = "Click an animal\nto monitor."
-            lbl_animal_info_right.message = ""
-
-        keys = state["keys"]
-
-        # Keyboard Camera Rotation
-        if "arrowleft" in keys or "left" in keys:
-            state["cam_yaw"] += 1.5 * real_dt
-        if "arrowright" in keys or "right" in keys:
-            state["cam_yaw"] -= 1.5 * real_dt
-        if "arrowup" in keys or "up" in keys:
-            state["cam_pitch"] = np.clip(
-                state["cam_pitch"] + 1.5 * real_dt, -np.pi / 2.2, np.pi / 2.2
-            )
-        if "arrowdown" in keys or "down" in keys:
-            state["cam_pitch"] = np.clip(
-                state["cam_pitch"] - 1.5 * real_dt, -np.pi / 2.2, np.pi / 2.2
-            )
-
-        # Counterstrike style WASD fly camera mode
-        qy = axis_angle_to_quat(np.array([0, 1, 0]), np.degrees(state["cam_yaw"]))
-        qx = axis_angle_to_quat(np.array([1, 0, 0]), np.degrees(state["cam_pitch"]))
-        camera.local.rotation = quat_mult(qy, qx)
-
-        fwd = rotate_vector(camera.local.rotation, np.array([0.0, 0.0, -1.0]))
-        right = rotate_vector(camera.local.rotation, np.array([1.0, 0.0, 0.0]))
-
-        fly_speed = 150.0
-        move = np.zeros(3)
-
-        if "w" in keys:
-            move += fwd
-        if "s" in keys:
-            move -= fwd
-        if "a" in keys:
-            move -= right
-        if "d" in keys:
-            move += right
-        if "q" in keys:
-            move += np.array([0.0, 1.0, 0.0])
-        if "e" in keys:
-            move -= np.array([0.0, 1.0, 0.0])
-
-        if np.any(move):
-            move_dir = move / np.linalg.norm(move)
-            camera.local.position = (
-                camera.local.position + move_dir * fly_speed * real_dt
-            )
-
-    # Enforce camera does not move below ground
-    cx, cy, cz = camera.local.position
-    cam_terrain_h = get_terrain_height(cx, cz)
-    cy_new = max(cy, cam_terrain_h + 5.0)
-    camera.local.position = np.array([cx, cy_new, cz])
-    state["cam_pos"] = np.array(camera.local.position)
+def update_labels(selected, populations):
+    """Refresh the population legend and the stats of the selected animal."""
+    legend.message = " | ".join(f"{n.title()}: {c}" for n, c in populations.items())
+    if selected is None:
+        stats_left.message = "Click an animal\nto monitor."
+        stats_right.message = ""
+        return
+    kind = SPECIES[selected["species"]].young if selected["is_child"] else "Adult"
+    stats_left.message = (
+        f"Species: {selected['species'].upper()}\n"
+        f"Class: {kind}\n"
+        f"Sex: {'Male' if selected['gender'] == 'M' else 'Female'}\n"
+        f"Health: {selected['health']:.1f}"
+    )
+    stats_right.message = (
+        f"Hunger: {selected['hunger']:.1f}%\n"
+        f"Thirst: {selected['thirst']:.1f}%\n"
+        f"Age: {selected['age']:.1f}\n"
+        f"CD: {selected['cooldown']:.1f}s"
+    )
 
 
-def place_initial_camera(camera):
+def advance_simulation(camera, screen_size, real_dt):
     """
-    Place the camera above the map, looking at the lake.
+    Advance the ecosystem, the HUD and the camera by one frame.
 
     Parameters
     ----------
     camera : Camera
-        The camera to place.
+        The camera.
+    screen_size : tuple of float
+        Logical window size.
+    real_dt : float
+        Real time since the last frame in seconds.
     """
-    camera.local.position = (0.0, 170.0, 240.0)
-    state["cam_pos"] = np.array(camera.local.position)
-    state["cam_yaw"] = 0.0
-    state["cam_pitch"] = -np.radians(40.0)
-    qy = axis_angle_to_quat(np.array([0, 1, 0]), np.degrees(state["cam_yaw"]))
-    qx = axis_angle_to_quat(np.array([1, 0, 0]), np.degrees(state["cam_pitch"]))
-    camera.local.rotation = quat_mult(qy, qx)
+    state["clock"] += real_dt
+    now = state["clock"]
+    # FURY reframes the camera on resize, so put it back where we left it
+    camera.local.position = state["cam_pos"]
+    layout_hud(now, screen_size)
+
+    sim_time = real_dt * SIM_TIME_SCALE * state["rates"]["speed"]
+    steps = min(
+        max(1, int(np.ceil(sim_time / MAX_SIM_STEP - 1e-9))), MAX_SIM_STEPS_PER_FRAME
+    )
+    for _ in range(steps):
+        step_ecosystem(min(sim_time / steps, MAX_SIM_STEP))
+
+    for animal in state["animals"]:
+        animal["actor"].local.position = animal["pos"]
+        angle = np.arctan2(animal["heading"][0], animal["heading"][2])
+        animal["actor"].local.rotation = linalg.quat_from_axis_angle((0, 1, 0), angle)
+
+    selected = find_animal(state["selected_animal"])
+    selection_marker.visible = selected is not None
+    if selected is not None:
+        height = TEMPLATES[selected["species"]][1] * selected["actor"].local.scale[1]
+        selection_marker.local.position = selected["pos"] + np.array(
+            [0.0, height + 3.0, 0.0]
+        )
+    if now >= state["next_label_update"]:
+        state["next_label_update"] = now + 0.2
+        populations = dict.fromkeys(SPECIES, 0)
+        for animal in state["animals"]:
+            populations[animal["species"]] += 1
+        update_labels(selected, populations)
+    update_camera(camera, selected, real_dt)
+
+
+def sim_tick(show_manager):
+    """Advance the simulation by the real time since the previous tick."""
+    # FURY switches the controller back on whenever a click ends, so keep it off
+    show_manager.screens[0].controller.enabled = False
+    now = perf_counter()
+    last_tick = state["last_tick"]
+    real_dt = 1.0 / 60.0 if last_tick is None else min(now - last_tick, 0.1)
+    state["last_tick"] = now
+    advance_simulation(
+        show_manager.screens[0].camera,
+        tuple(show_manager.renderer.logical_size),
+        real_dt,
+    )
+    show_manager.render()
+
+
+def place_initial_camera(camera):
+    """Put the camera in the bird's-eye position over the map."""
+    camera.local.position = HOME_POSITION
+    camera.look_at(HOME_TARGET)
+    read_look_angles(camera)
+    state["cam_pos"] = HOME_POSITION.copy()
+
+
+def draw_on_top(world_object):
+    """Draw a UI subtree over the 3D scene by disabling its depth test."""
+    material = getattr(world_object, "material", None)
+    if material is not None:
+        material.depth_test = False
+    for child in world_object.children:
+        draw_on_top(child)
 
 
 if __name__ == "__main__":
     show_manager = window.ShowManager(
         scene=scene, size=(1024, 768), title="Jungle Ecosystem Survival Simulator"
     )
-
-    # Disable default camera controller to allow our WASD mouse free-look camera
-    show_manager.screens[0].controller.enabled = False
-
-    # Bind pointer clicks and keyboard fly controls
-    show_manager.renderer.add_event_handler(on_click, EventType.POINTER_DOWN)
-    show_manager.renderer.add_event_handler(on_key_down, EventType.KEY_DOWN)
-    show_manager.renderer.add_event_handler(on_key_up, EventType.KEY_UP)
-    show_manager.renderer.add_event_handler(on_pointer_down, EventType.POINTER_DOWN)
-    show_manager.renderer.add_event_handler(on_pointer_move, EventType.POINTER_MOVE)
-    show_manager.renderer.add_event_handler(on_pointer_up, EventType.POINTER_UP)
-
+    bind_input(show_manager.renderer)
     place_initial_camera(show_manager.screens[0].camera)
-
-    # Ensure UI elements always render on top
-    disable_depth_testing(scene.ui_scene)
-
-    # Start simulation
+    draw_on_top(scene.ui_scene)
     show_manager.register_callback(sim_tick, 0.016, True, "JungleLoop", show_manager)
     show_manager.start()
