@@ -40,3 +40,13 @@ def test_convert():
         )
         arr1 = load_image(fname)
         npt.assert_array_equal(arr1, arr2)
+
+
+@pytest.mark.skipif(not have_matplotlib, reason="Requires MatplotLib")
+def test_matplotlib_figure_to_numpy_accepts_pathlib(tmp_path):
+    fig, ax = plt.subplots(figsize=(2, 1))
+    ax.imshow([[0, 1], [1, 0]])
+    arr = matplotlib_figure_to_numpy(fig, fname=tmp_path / "fig.png")
+    plt.close(fig)
+    npt.assert_equal(arr.ndim, 3)
+    npt.assert_equal((tmp_path / "fig.png").is_file(), True)
