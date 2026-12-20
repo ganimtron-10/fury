@@ -4061,6 +4061,23 @@ class ListBox2D(UI):
             slot.resize((self.slot_width, 0))
             slot.deselect()
 
+    def set_visibility(self, visibility):
+        """
+        Set the visibility of the list box.
+
+        Showing it again keeps the slots without a value and the scroll bar
+        hidden when there is nothing to scroll.
+
+        Parameters
+        ----------
+        visibility : bool
+            Whether the list box is visible or not.
+        """
+        super().set_visibility(visibility)
+        if visibility:
+            self.update()
+            self.update_scrollbar()
+
     def update_scrollbar(self):
         """Change the scroll-bar height when the values change."""
         self.scroll_bar.set_visibility(True)
